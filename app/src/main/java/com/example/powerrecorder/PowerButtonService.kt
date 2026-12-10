@@ -12,6 +12,10 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.database.ContentObserver
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
 import android.media.AudioManager
 import android.media.MediaRecorder
@@ -62,6 +66,10 @@ class PowerButtonService : Service() {
     companion object {
         const val ACTION_STOP_SERVICE = "com.example.powerrecorder.STOP_SERVICE"
         const val ACTION_TOGGLE_RECORDING = "com.example.powerrecorder.TOGGLE"
+        const val ACTION_REFRESH_SETTINGS = "com.example.powerrecorder.REFRESH_SETTINGS"
+        private const val SHAKE_THRESHOLD_G = 2.6f
+        private const val SHAKE_WINDOW_MS = 1200L
+        private const val SHAKE_COOLDOWN_MS = 2500L
         const val PRESSES_REQUIRED = 3
         const val PRESS_WINDOW_MS = 4000L
         private const val CHANNEL_ID = "power_recorder"
@@ -93,6 +101,44 @@ class PowerButtonService : Service() {
 
     private lateinit var displayManager: DisplayManager
     private var lastScreenOn: Boolean? = null
+
+    // Shake detection (optional, off by default). Two strong shakes within SHAKE_WINDOW_MS
+    // toggle recording. Only registered while the setting is on, to save battery.
+    private var sensorManager: SensorManager? = null
+    private var shakeRegistered = false
+    private var lastShakeAt = 0L
+    private var shakeCount = 0
+    private var lastShakeToggleAt = 0L
+    private val shakeListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            val (x, y, z) = Triple(event.values[0], event.values[1], event.values[2])
+            val g = kotlin.math.sqrt(x * x + y * y + z * z) / SensorManager.GRAVITY_EARTH
+            if (g < SHAKE_THRESHOLD_G) return
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastShakeAt < 250) return // same jolt
+            shakeCount = if (now - lastShakeAt > SHAKE_WINDOW_MS) 1 else shakeCount + 1
+            lastShakeAt = now
+            if (shakeCount >= 2 && now - lastShakeToggleAt > SHAKE_COOLDOWN_MS) {
+                shakeCount = 0
+                lastShakeToggleAt = now
+                toggleRecording()
+            }
+        }
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+
+    private fun updateShakeListener() {
+        AppSettings.init(this)
+        val want = AppSettings.shakeEnabled.value
+        val sm = sensorManager ?: getSystemService(SensorManager::class.java).also { sensorManager = it }
+        if (want && !shakeRegistered) {
+            val accel = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+            shakeRegistered = sm.registerListener(shakeListener, accel, SensorManager.SENSOR_DELAY_UI, handler)
+        } else if (!want && shakeRegistered) {
+            sm?.unregisterListener(shakeListener)
+            shakeRegistered = false
+        }
+    }
 
     private val resetPresses = Runnable { pressTimes.clear(); RecorderState.pressCount.value = 0 }
 
@@ -143,6 +189,7 @@ class PowerButtonService : Service() {
             return START_NOT_STICKY
         }
         RecorderState.serviceRunning.value = true
+        updateShakeListener()
         if (intent?.action == ACTION_TOGGLE_RECORDING) toggleRecording()
         refreshTile()
         return START_STICKY
@@ -151,6 +198,7 @@ class PowerButtonService : Service() {
     override fun onDestroy() {
         if (RecorderState.recording.value) stopRecording()
         contentResolver.unregisterContentObserver(volumeObserver)
+        if (shakeRegistered) sensorManager?.unregisterListener(shakeListener)
         try { displayManager.unregisterDisplayListener(displayListener) } catch (_: Exception) {}
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
         handler.removeCallbacksAndMessages(null)
@@ -314,6 +362,7 @@ class PowerButtonService : Service() {
         currentFile = file
         RecorderState.currentFile.value = file.absolutePath
         RecorderState.recordingsChanged.value++
+        RecordingLibrary.notifyChanged()
         if (r == null) stopRecording()
     }
 
@@ -329,6 +378,7 @@ class PowerButtonService : Service() {
         RecorderState.recording.value = false
         RecorderState.currentFile.value = null
         RecorderState.recordingsChanged.value++
+        RecordingLibrary.notifyChanged()
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
         vibrate(longArrayOf(0, 150, 150, 150)) // two short buzzes = stopped

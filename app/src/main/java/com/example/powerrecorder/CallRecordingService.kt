@@ -344,6 +344,7 @@ class CallRecordingService : Service() {
         CallRecorderState.activeRecordingMode.value = null
         CallRecorderState.activeAudioSourceLabel.value = null
         CallRecorderState.recordingsChanged.value++
+        RecordingLibrary.notifyChanged()
 
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
