@@ -5,13 +5,12 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.ServiceInfo
-import android.hardware.display.DisplayManager
+import android.database.ContentObserver
+import android.media.AudioManager
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
@@ -22,8 +21,8 @@ import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.Settings
 import android.service.quicksettings.TileService
-import android.view.Display
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 import java.text.SimpleDateFormat
@@ -41,14 +40,16 @@ object RecorderState {
 }
 
 /**
- * Foreground service that detects 3 quick power-button presses.
+ * Foreground service that detects 3 quick VOLUME-button presses to start/stop recording.
  *
- * Apps can't read the power key directly, but each press turns the display on or off.
- * Old approach: only SCREEN_ON/OFF broadcasts. Android merges those when the screen
- * flips quickly, which is why it failed while the phone was unlocked and in use.
- * New approach: also listen to the display itself (DisplayManager), which reports every
- * on/off change right away. Both sources compare against the last known state, so a
- * change is never counted twice.
+ * Apps can't read the volume keys directly from the background, but each press changes a
+ * system volume setting. We watch those settings with a ContentObserver and count how many
+ * changes happen in a short window; 3 within PRESS_WINDOW_MS toggles recording.
+ *
+ * Limitation: if the volume is already pinned at max or min, that press changes nothing and
+ * can't be seen. To keep the gesture usable we watch several audio streams, and when one is
+ * at an extreme we nudge it one step toward the middle after each change so the next press
+ * still registers.
  */
 class PowerButtonService : Service() {
 
@@ -66,24 +67,28 @@ class PowerButtonService : Service() {
 
     private val handler = Handler(Looper.getMainLooper())
     private val pressTimes = ArrayDeque<Long>()
-    private var lastScreenOn: Boolean? = null
     private var recorder: MediaRecorder? = null
     private var currentFile: File? = null
     private var wakeLock: PowerManager.WakeLock? = null
-    private lateinit var displayManager: DisplayManager
+    private lateinit var audioManager: AudioManager
+
+    // Streams we watch for a volume press. Watching several makes detection work whether
+    // media is playing, a call is active, or the phone is idle (ringer).
+    private val watchedStreams = intArrayOf(
+        AudioManager.STREAM_MUSIC,
+        AudioManager.STREAM_RING,
+        AudioManager.STREAM_NOTIFICATION,
+        AudioManager.STREAM_VOICE_CALL,
+        AudioManager.STREAM_ALARM,
+        AudioManager.STREAM_SYSTEM,
+    )
+    private var lastVolumes = IntArray(0)
+    private var lastChangeAt = 0L
 
     private val resetPresses = Runnable { pressTimes.clear(); RecorderState.pressCount.value = 0 }
 
-    private val screenReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = checkScreenState()
-    }
-
-    private val displayListener = object : DisplayManager.DisplayListener {
-        override fun onDisplayChanged(displayId: Int) {
-            if (displayId == Display.DEFAULT_DISPLAY) checkScreenState()
-        }
-        override fun onDisplayAdded(displayId: Int) {}
-        override fun onDisplayRemoved(displayId: Int) {}
+    private val volumeObserver = object : ContentObserver(handler) {
+        override fun onChange(selfChange: Boolean) = checkVolumeChange()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -91,13 +96,11 @@ class PowerButtonService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
-        displayManager = getSystemService(DisplayManager::class.java)
-        lastScreenOn = isScreenOn()
-        displayManager.registerDisplayListener(displayListener, handler)
-        registerReceiver(screenReceiver, IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_SCREEN_ON)
-        })
+        audioManager = getSystemService(AudioManager::class.java)
+        lastVolumes = snapshotVolumes()
+        contentResolver.registerContentObserver(
+            Settings.System.CONTENT_URI, true, volumeObserver
+        )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -118,8 +121,7 @@ class PowerButtonService : Service() {
 
     override fun onDestroy() {
         if (RecorderState.recording.value) stopRecording()
-        displayManager.unregisterDisplayListener(displayListener)
-        unregisterReceiver(screenReceiver)
+        contentResolver.unregisterContentObserver(volumeObserver)
         handler.removeCallbacksAndMessages(null)
         RecorderState.serviceRunning.value = false
         RecorderState.pressCount.value = 0
@@ -129,19 +131,49 @@ class PowerButtonService : Service() {
 
     // ---------- Power-button detection ----------
 
-    private fun isScreenOn(): Boolean {
-        val state = displayManager.getDisplay(Display.DEFAULT_DISPLAY)?.state
-        return state == Display.STATE_ON || state == Display.STATE_VR
+    private fun snapshotVolumes(): IntArray =
+        IntArray(watchedStreams.size) { i ->
+            try { audioManager.getStreamVolume(watchedStreams[i]) } catch (_: Exception) { -1 }
+        }
+
+    private fun checkVolumeChange() {
+        val now = IntArray(watchedStreams.size) { i ->
+            try { audioManager.getStreamVolume(watchedStreams[i]) } catch (_: Exception) { -1 }
+        }
+        var changedStream = -1
+        for (i in now.indices) {
+            if (lastVolumes.getOrElse(i) { -2 } != now[i]) { changedStream = i }
+        }
+        lastVolumes = now
+        if (changedStream < 0) return
+
+        // Debounce: the observer can fire twice for one press. Ignore anything within 150 ms.
+        val t = SystemClock.elapsedRealtime()
+        if (t - lastChangeAt < 150) return
+        lastChangeAt = t
+
+        // If this stream just hit an extreme, nudge it one step back so the NEXT press is
+        // still a detectable change. Done quietly with no UI flag.
+        nudgeFromExtreme(watchedStreams[changedStream], now[changedStream])
+
+        onPress()
     }
 
-    private fun checkScreenState() {
-        val on = isScreenOn()
-        val previous = lastScreenOn
-        lastScreenOn = on
-        if (previous != null && previous != on) onPowerPress()
+    private fun nudgeFromExtreme(stream: Int, volume: Int) {
+        try {
+            val max = audioManager.getStreamMaxVolume(stream)
+            val min = if (Build.VERSION.SDK_INT >= 28) audioManager.getStreamMinVolume(stream) else 0
+            when {
+                volume >= max && max > min ->
+                    audioManager.setStreamVolume(stream, max - 1, 0)
+                volume <= min && max > min ->
+                    audioManager.setStreamVolume(stream, min + 1, 0)
+            }
+            lastVolumes = snapshotVolumes() // don't count our own nudge as a press
+        } catch (_: Exception) {}
     }
 
-    private fun onPowerPress() {
+    private fun onPress() {
         val now = SystemClock.elapsedRealtime()
         pressTimes.addLast(now)
         while (pressTimes.isNotEmpty() && now - pressTimes.first() > PRESS_WINDOW_MS) {
@@ -293,13 +325,13 @@ class PowerButtonService : Service() {
             val startedWallClock = System.currentTimeMillis() -
                 (SystemClock.elapsedRealtime() - RecorderState.recordingStartedAt.value)
             builder.setContentTitle("● Recording")
-                .setContentText("Press power 3× to stop")
+                .setContentText("Press volume 3× to stop")
                 .setUsesChronometer(true)
                 .setWhen(startedWallClock)
                 .setShowWhen(true)
         } else {
             builder.setContentTitle("Ready")
-                .setContentText("Press power 3× to start recording")
+                .setContentText("Press volume 3× to start recording")
                 .setShowWhen(false)
         }
         return builder.build()

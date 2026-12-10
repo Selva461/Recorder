@@ -365,8 +365,8 @@ private fun RecorderCard(
             )
             Text(
                 when {
-                    recording -> "Recording · press power 3× to stop"
-                    running -> "Press power 3× to start recording"
+                    recording -> "Recording · press volume 3× to stop"
+                    running -> "Press volume 3× to start recording"
                     else -> "Turn on the trigger below, or tap the mic"
                 },
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -398,7 +398,7 @@ private fun RecorderCard(
                     Column(Modifier.weight(1f)) {
                         Text("Power-button trigger", fontWeight = FontWeight.Medium)
                         Text(
-                            if (running) "On — works locked or unlocked" else "Off",
+                            if (running) "On — press volume up/down 3× in any app" else "Off",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
