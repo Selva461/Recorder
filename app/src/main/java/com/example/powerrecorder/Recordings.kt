@@ -57,6 +57,22 @@ fun shareRecording(context: Context, file: File) {
     context.startActivity(Intent.createChooser(send, "Share recording"))
 }
 
+/** Share several recordings at once (WhatsApp, Gmail, Drive, etc.). */
+fun shareRecordings(context: Context, files: List<File>) {
+    if (files.isEmpty()) return
+    if (files.size == 1) { shareRecording(context, files.first()); return }
+    val uris = ArrayList(files.map { uriFor(context, it) })
+    val send = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+        type = MIME
+        putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+        clipData = ClipData.newRawUri(files.first().name, uris.first()).apply {
+            for (i in 1 until uris.size) addItem(ClipData.Item(uris[i]))
+        }
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(send, "Share ${files.size} recordings"))
+}
+
 /** Open in another player app. */
 fun openRecordingWith(context: Context, file: File) {
     val view = Intent(Intent.ACTION_VIEW).apply {

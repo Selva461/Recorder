@@ -24,6 +24,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,7 +45,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Deselect
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
@@ -267,6 +272,20 @@ fun MainScreen(player: AudioPlayer) {
 
     val recordings = remember(changed, callChanged, refresh, recording, callRecording) { loadRecordings(ctx) }
 
+    // Multi-select state: set of selected file paths. Empty = normal mode.
+    var selection by remember { mutableStateOf(setOf<String>()) }
+    val selectionMode = selection.isNotEmpty()
+    var confirmBulkDelete by remember { mutableStateOf(false) }
+    // Drop from the selection any files that no longer exist.
+    LaunchedEffect(recordings) {
+        val paths = recordings.map { it.absolutePath }.toSet()
+        if (selection.any { it !in paths }) selection = selection.intersect(paths)
+    }
+    fun toggle(path: String) {
+        selection = if (path in selection) selection - path else selection + path
+    }
+    androidx.activity.compose.BackHandler(enabled = selectionMode) { selection = emptySet() }
+
     LaunchedEffect(player.isPlaying) {
         while (player.isPlaying) { player.poll(); delay(200) }
     }
@@ -277,14 +296,31 @@ fun MainScreen(player: AudioPlayer) {
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            LargeTopAppBar(
-                title = { Text("Power Recorder", fontWeight = FontWeight.SemiBold) },
-                scrollBehavior = scroll,
-                colors = TopAppBarDefaults.largeTopAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    scrolledContainerColor = MaterialTheme.colorScheme.background,
-                ),
-            )
+            if (selectionMode) {
+                SelectionBar(
+                    count = selection.size,
+                    allSelected = selection.size == recordings.size && recordings.isNotEmpty(),
+                    onClose = { selection = emptySet() },
+                    onSelectAll = {
+                        selection =
+                            if (selection.size == recordings.size) emptySet()
+                            else recordings.map { it.absolutePath }.toSet()
+                    },
+                    onShare = {
+                        shareRecordings(ctx, recordings.filter { it.absolutePath in selection })
+                    },
+                    onDelete = { confirmBulkDelete = true },
+                )
+            } else {
+                LargeTopAppBar(
+                    title = { Text("Power Recorder", fontWeight = FontWeight.SemiBold) },
+                    scrollBehavior = scroll,
+                    colors = TopAppBarDefaults.largeTopAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                        scrolledContainerColor = MaterialTheme.colorScheme.background,
+                    ),
+                )
+            }
         }
     ) { pad ->
         LazyColumn(
@@ -343,11 +379,67 @@ fun MainScreen(player: AudioPlayer) {
             items(recordings, key = { it.absolutePath }) { f ->
                 RecordingRow(
                     file = f, player = player,
+                    selectionMode = selectionMode,
+                    selected = f.absolutePath in selection,
+                    onToggleSelect = { toggle(f.absolutePath) },
                     onDeleted = { if (player.currentPath == f.absolutePath) player.release(); refresh++ }
                 )
             }
         }
     }
+
+    if (confirmBulkDelete) {
+        val n = selection.size
+        AlertDialog(
+            onDismissRequest = { confirmBulkDelete = false },
+            title = { Text("Delete $n ${if (n == 1) "recording" else "recordings"}?") },
+            text = { Text("This can't be undone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmBulkDelete = false
+                    recordings.filter { it.absolutePath in selection }.forEach { file ->
+                        if (player.currentPath == file.absolutePath) player.release()
+                        file.delete()
+                    }
+                    selection = emptySet()
+                    refresh++
+                }) { Text("Delete", color = Red) }
+            },
+            dismissButton = { TextButton(onClick = { confirmBulkDelete = false }) { Text("Cancel") } }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SelectionBar(
+    count: Int,
+    allSelected: Boolean,
+    onClose: () -> Unit,
+    onSelectAll: () -> Unit,
+    onShare: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    androidx.compose.material3.TopAppBar(
+        title = { Text("$count selected", fontWeight = FontWeight.SemiBold) },
+        navigationIcon = {
+            IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, contentDescription = "Cancel") }
+        },
+        actions = {
+            IconButton(onClick = onSelectAll) {
+                Icon(
+                    if (allSelected) Icons.Rounded.Deselect else Icons.Rounded.SelectAll,
+                    contentDescription = if (allSelected) "Deselect all" else "Select all"
+                )
+            }
+            IconButton(onClick = onShare) { Icon(Icons.Rounded.Share, contentDescription = "Share selected") }
+            IconButton(onClick = onDelete) { Icon(Icons.Rounded.Delete, contentDescription = "Delete selected") }
+        },
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            scrolledContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+        ),
+    )
 }
 
 @Composable
@@ -556,8 +648,16 @@ private fun EmptyState() {
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun RecordingRow(file: File, player: AudioPlayer, onDeleted: () -> Unit) {
+private fun RecordingRow(
+    file: File,
+    player: AudioPlayer,
+    selectionMode: Boolean,
+    selected: Boolean,
+    onToggleSelect: () -> Unit,
+    onDeleted: () -> Unit,
+) {
     val ctx = LocalContext.current
     val duration by produceState(0L, file) {
         value = withContext(Dispatchers.IO) { audioDurationMs(file) }
@@ -568,15 +668,31 @@ private fun RecordingRow(file: File, player: AudioPlayer, onDeleted: () -> Unit)
 
     Card(
         shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+        colors = CardDefaults.cardColors(
+            containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer
+            else MaterialTheme.colorScheme.surfaceVariant
+        ),
+        modifier = Modifier.combinedClickable(
+            onClick = { if (selectionMode) onToggleSelect() },
+            onLongClick = { if (!selectionMode) onToggleSelect() },
+        )
     ) {
         Column(Modifier.padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                FilledTonalIconButton(onClick = { player.toggle(ctx, file) }) {
+                if (selectionMode) {
                     Icon(
-                        if (isCurrent && player.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = "Play"
+                        if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                        contentDescription = if (selected) "Selected" else "Not selected",
+                        tint = if (selected) Green else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp)
                     )
+                } else {
+                    FilledTonalIconButton(onClick = { player.toggle(ctx, file) }) {
+                        Icon(
+                            if (isCurrent && player.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = "Play"
+                        )
+                    }
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
@@ -590,30 +706,36 @@ private fun RecordingRow(file: File, player: AudioPlayer, onDeleted: () -> Unit)
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(onClick = { shareRecording(ctx, file) }) {
-                    Icon(Icons.Rounded.Share, contentDescription = "Share")
-                }
-                Box {
-                    IconButton(onClick = { menu = true }) {
-                        Icon(Icons.Rounded.MoreVert, contentDescription = "More")
+                if (!selectionMode) {
+                    IconButton(onClick = { shareRecording(ctx, file) }) {
+                        Icon(Icons.Rounded.Share, contentDescription = "Share")
                     }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(
-                            text = { Text("Open with…") },
-                            leadingIcon = { Icon(Icons.Rounded.OpenInNew, null) },
-                            onClick = { menu = false; openRecordingWith(ctx, file) })
-                        DropdownMenuItem(
-                            text = { Text("Save to phone storage") },
-                            leadingIcon = { Icon(Icons.Rounded.SaveAlt, null) },
-                            onClick = { menu = false; saveToPhone(ctx, file) })
-                        DropdownMenuItem(
-                            text = { Text("Delete") },
-                            leadingIcon = { Icon(Icons.Rounded.Delete, null) },
-                            onClick = { menu = false; confirmDelete = true })
+                    Box {
+                        IconButton(onClick = { menu = true }) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "More")
+                        }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Select") },
+                                leadingIcon = { Icon(Icons.Rounded.SelectAll, null) },
+                                onClick = { menu = false; onToggleSelect() })
+                            DropdownMenuItem(
+                                text = { Text("Open with…") },
+                                leadingIcon = { Icon(Icons.Rounded.OpenInNew, null) },
+                                onClick = { menu = false; openRecordingWith(ctx, file) })
+                            DropdownMenuItem(
+                                text = { Text("Save to phone storage") },
+                                leadingIcon = { Icon(Icons.Rounded.SaveAlt, null) },
+                                onClick = { menu = false; saveToPhone(ctx, file) })
+                            DropdownMenuItem(
+                                text = { Text("Delete") },
+                                leadingIcon = { Icon(Icons.Rounded.Delete, null) },
+                                onClick = { menu = false; confirmDelete = true })
+                        }
                     }
                 }
             }
-            if (isCurrent && player.durationMs > 0) {
+            if (!selectionMode && isCurrent && player.durationMs > 0) {
                 Slider(
                     value = player.positionMs.toFloat(),
                     onValueChange = { player.seekTo(it.toInt()) },
