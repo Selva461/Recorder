@@ -176,7 +176,7 @@ object Player {
 
     fun skip(deltaMs: Int) = seekTo(positionMs + deltaMs)
 
-    fun setSpeed(value: Float) {
+    fun changeSpeed(value: Float) {
         speed = value
         AppSettings.setPlaybackSpeed(value)
         val m = mp ?: return

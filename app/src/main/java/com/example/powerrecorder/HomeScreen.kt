@@ -844,7 +844,7 @@ private fun MiniPlayer(item: RecordingItem?) {
                                 text = {
                                     Text(formatSpeed(s), fontWeight = if (s == Player.speed) FontWeight.Bold else FontWeight.Normal)
                                 },
-                                onClick = { speedMenu = false; Player.setSpeed(s) }
+                                onClick = { speedMenu = false; Player.changeSpeed(s) }
                             )
                         }
                     }
