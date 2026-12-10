@@ -151,10 +151,11 @@ class MainActivity : ComponentActivity() {
 private fun hasPerm(ctx: Context, p: String) =
     ctx.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
-private fun neededPerms(): Array<String> =
-    if (Build.VERSION.SDK_INT >= 33)
-        arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
-    else arrayOf(Manifest.permission.RECORD_AUDIO)
+private fun neededPerms(): Array<String> {
+    val perms = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_PHONE_STATE)
+    if (Build.VERSION.SDK_INT >= 33) perms += Manifest.permission.POST_NOTIFICATIONS
+    return perms.toTypedArray()
+}
 
 private fun batteryUnrestricted(ctx: Context) =
     (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager)
@@ -410,8 +411,8 @@ private fun RecorderCard(
             )
             Text(
                 when {
-                    recording -> "Recording · press volume 3× to stop"
-                    running -> "Press volume 3× to start recording"
+                    recording -> "Recording · press volume or power 3× to stop"
+                    running -> "Press volume or power 3× to start recording"
                     else -> "Turn on the trigger below, or tap the mic"
                 },
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -443,7 +444,7 @@ private fun RecorderCard(
                     Column(Modifier.weight(1f)) {
                         Text("Volume-button trigger", fontWeight = FontWeight.Medium)
                         Text(
-                            if (running) "On — press volume up/down 3× in any app" else "Off",
+                            if (running) "On — press volume or power 3× in any app" else "Off",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

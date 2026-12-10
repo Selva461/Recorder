@@ -5,11 +5,14 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.database.ContentObserver
+import android.hardware.display.DisplayManager
 import android.media.AudioManager
 import android.media.MediaRecorder
 import android.os.Build
@@ -23,6 +26,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.Settings
 import android.service.quicksettings.TileService
+import android.view.Display
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 import java.text.SimpleDateFormat
@@ -40,16 +44,18 @@ object RecorderState {
 }
 
 /**
- * Foreground service that detects 3 quick VOLUME-button presses to start/stop recording.
+ * Foreground service that detects 3 quick button presses to start/stop recording.
+ * Either gesture works, so a phone with a broken volume OR power key is still usable:
  *
- * Apps can't read the volume keys directly from the background, but each press changes a
- * system volume setting. We watch those settings with a ContentObserver and count how many
- * changes happen in a short window; 3 within PRESS_WINDOW_MS toggles recording.
+ *  - VOLUME presses: each press changes a system volume setting, which we watch with a
+ *    ContentObserver. If the volume is pinned at max/min (that press changes nothing), we
+ *    nudge it one step back so the next press still registers.
+ *  - POWER presses: each press turns the display on or off, which we read from DisplayManager
+ *    and the SCREEN_ON/OFF broadcasts.
  *
- * Limitation: if the volume is already pinned at max or min, that press changes nothing and
- * can't be seen. To keep the gesture usable we watch several audio streams, and when one is
- * at an extreme we nudge it one step toward the middle after each change so the next press
- * still registers.
+ * Both sources feed one press counter, so 3 of either kind (or a mix) within PRESS_WINDOW_MS
+ * toggles recording. Note: on phones where 3 power presses is the Emergency SOS shortcut,
+ * that will fire too — disable it in Settings if you rely on the power-button trigger.
  */
 class PowerButtonService : Service() {
 
@@ -85,10 +91,25 @@ class PowerButtonService : Service() {
     private var lastVolumes = IntArray(0)
     private var lastChangeAt = 0L
 
+    private lateinit var displayManager: DisplayManager
+    private var lastScreenOn: Boolean? = null
+
     private val resetPresses = Runnable { pressTimes.clear(); RecorderState.pressCount.value = 0 }
 
     private val volumeObserver = object : ContentObserver(handler) {
         override fun onChange(selfChange: Boolean) = checkVolumeChange()
+    }
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = checkScreenState()
+    }
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY) checkScreenState()
+        }
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -101,6 +122,14 @@ class PowerButtonService : Service() {
         contentResolver.registerContentObserver(
             Settings.System.CONTENT_URI, true, volumeObserver
         )
+        // Power-button detection via screen on/off.
+        displayManager = getSystemService(DisplayManager::class.java)
+        lastScreenOn = isScreenOn()
+        displayManager.registerDisplayListener(displayListener, handler)
+        registerReceiver(screenReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        })
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -122,6 +151,8 @@ class PowerButtonService : Service() {
     override fun onDestroy() {
         if (RecorderState.recording.value) stopRecording()
         contentResolver.unregisterContentObserver(volumeObserver)
+        try { displayManager.unregisterDisplayListener(displayListener) } catch (_: Exception) {}
+        try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
         handler.removeCallbacksAndMessages(null)
         RecorderState.serviceRunning.value = false
         RecorderState.pressCount.value = 0
@@ -171,6 +202,20 @@ class PowerButtonService : Service() {
             }
             lastVolumes = snapshotVolumes() // don't count our own nudge as a press
         } catch (_: Exception) {}
+    }
+
+    private fun isScreenOn(): Boolean {
+        val state = try {
+            displayManager.getDisplay(Display.DEFAULT_DISPLAY)?.state
+        } catch (_: Exception) { null }
+        return state == Display.STATE_ON || state == Display.STATE_VR
+    }
+
+    private fun checkScreenState() {
+        val on = isScreenOn()
+        val previous = lastScreenOn
+        lastScreenOn = on
+        if (previous != null && previous != on) onPress()  // one power press = one on/off change
     }
 
     private fun onPress() {
@@ -248,10 +293,11 @@ class PowerButtonService : Service() {
         RecorderState.currentFile.value = file.absolutePath
         RecorderState.recordingStartedAt.value = SystemClock.elapsedRealtime()
         RecorderState.recording.value = true
-        // Keep the CPU awake for the whole recording; released only when you stop it.
+        // Keep the CPU awake while recording; released on stop. A long safety timeout means
+        // the lock can never leak and drain the battery even if the service is killed abnormally.
         wakeLock = (getSystemService(POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PowerRecorder:rec")
-            .apply { setReferenceCounted(false); acquire() }
+            .apply { setReferenceCounted(false); acquire(4 * 60 * 60 * 1000L) }
         vibrate(longArrayOf(0, 400)) // one long buzz = started
         goForeground()
         refreshTile()
@@ -325,13 +371,13 @@ class PowerButtonService : Service() {
             val startedWallClock = System.currentTimeMillis() -
                 (SystemClock.elapsedRealtime() - RecorderState.recordingStartedAt.value)
             builder.setContentTitle("● Recording")
-                .setContentText("Press volume 3× to stop")
+                .setContentText("Press volume or power 3× to stop")
                 .setUsesChronometer(true)
                 .setWhen(startedWallClock)
                 .setShowWhen(true)
         } else {
             builder.setContentTitle("Ready")
-                .setContentText("Press volume 3× to start recording")
+                .setContentText("Press volume or power 3× to start recording")
                 .setShowWhen(false)
         }
         return builder.build()
