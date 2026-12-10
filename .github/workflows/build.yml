@@ -1,5 +1,9 @@
 name: Build APK
-on: [push, workflow_dispatch]
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -9,8 +13,23 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.9" }
-      - run: gradle assembleDebug
+      - name: Prepare signing key (optional, from repo secrets)
+        env:
+          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          fi
+      - name: Build
+        env:
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+        run: gradle assembleRelease
+      - run: cp app/build/outputs/apk/release/app-release.apk PowerRecorder.apk
       - uses: actions/upload-artifact@v4
-        with:
-          name: PowerRecorder-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+        with: { name: PowerRecorder-apk, path: PowerRecorder.apk }
+      - name: Publish release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create "v2.${{ github.run_number }}" PowerRecorder.apk --title "Power Recorder v2.${{ github.run_number }}" --notes "Download PowerRecorder.apk and open it on your phone."

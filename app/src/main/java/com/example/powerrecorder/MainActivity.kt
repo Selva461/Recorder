@@ -1,114 +1,536 @@
 package com.example.powerrecorder
 
 import android.Manifest
-import android.app.Activity
+import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.view.Gravity
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import android.widget.Toast
+import android.os.PowerManager
+import android.os.SystemClock
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryAlert
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-class MainActivity : Activity() {
+private val Red = Color(0xFFE5484D)
+private val Green = Color(0xFF3DD68C)
 
-    private lateinit var status: TextView
-    private lateinit var toggleBtn: Button
-    private lateinit var list: LinearLayout
-    private var player: MediaPlayer? = null
+private val AppColors = darkColorScheme(
+    primary = Red,
+    onPrimary = Color.White,
+    secondary = Color(0xFF8E9BFF),
+    background = Color(0xFF0E0F13),
+    surface = Color(0xFF0E0F13),
+    surfaceVariant = Color(0xFF1B1D24),
+    onSurfaceVariant = Color(0xFFA6A9B6),
+    secondaryContainer = Color(0xFF262935),
+    onSecondaryContainer = Color.White,
+)
+
+class MainActivity : ComponentActivity() {
+    private val player = AudioPlayer()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val pad = (16 * resources.displayMetrics.density).toInt()
-
-        status = TextView(this).apply { textSize = 18f; setPadding(0, 0, 0, pad) }
-        toggleBtn = Button(this).apply { setOnClickListener { onToggleService() } }
-        val help = TextView(this).apply {
-            text = "When enabled, press the power button 3 times quickly (within 3 s) " +
-                "to start recording. Press 3 times again to stop.\n\n" +
-                "Feedback: 1 long buzz = started, 2 short buzzes = stopped.\n" +
-                "Tip: disable battery optimisation for this app so it keeps running."
-            setPadding(0, pad, 0, pad)
+        enableEdgeToEdge()
+        setContent {
+            MaterialTheme(colorScheme = AppColors) { MainScreen(player) }
         }
-        val header = TextView(this).apply { text = "Recordings (tap to play/stop)"; textSize = 16f }
-        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
-            addView(status); addView(toggleBtn); addView(help); addView(header); addView(list)
-        }
-        setContentView(ScrollView(this).apply { addView(root) })
-        requestPermissions()
     }
 
-    override fun onResume() {
-        super.onResume()
-        refresh()
+    override fun onStop() {
+        super.onStop()
+        player.pause()
     }
 
     override fun onDestroy() {
-        player?.release()
+        player.release()
         super.onDestroy()
     }
+}
 
-    private fun requestPermissions() {
-        val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
-        if (Build.VERSION.SDK_INT >= 33) perms += Manifest.permission.POST_NOTIFICATIONS
-        val missing = perms.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 1)
+// ---------------- helpers ----------------
+
+private fun hasPerm(ctx: Context, p: String) =
+    ctx.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+
+private fun neededPerms(): Array<String> =
+    if (Build.VERSION.SDK_INT >= 33)
+        arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
+    else arrayOf(Manifest.permission.RECORD_AUDIO)
+
+private fun batteryUnrestricted(ctx: Context) =
+    (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager)
+        .isIgnoringBatteryOptimizations(ctx.packageName)
+
+@SuppressLint("BatteryLife")
+private fun askBatteryUnrestricted(ctx: Context) {
+    try {
+        ctx.startActivity(
+            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                .setData(Uri.parse("package:${ctx.packageName}"))
+        )
+    } catch (_: Exception) {
+        ctx.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+    }
+}
+
+private fun setListening(ctx: Context, on: Boolean) {
+    val i = Intent(ctx, PowerButtonService::class.java)
+    if (on) ctx.startForegroundService(i)
+    else ctx.startService(i.setAction(PowerButtonService.ACTION_STOP_SERVICE))
+}
+
+private fun toggleRecordingNow(ctx: Context) {
+    // Starting from the open app also makes sure the listener is running.
+    ctx.startForegroundService(
+        Intent(ctx, PowerButtonService::class.java)
+            .setAction(PowerButtonService.ACTION_TOGGLE_RECORDING)
+    )
+}
+
+private fun formatClock(ms: Long): String {
+    val s = ms / 1000
+    val h = s / 3600
+    val m = (s % 3600) / 60
+    val sec = s % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
+}
+
+private fun formatSize(bytes: Long): String =
+    if (bytes >= 1024 * 1024) "%.1f MB".format(bytes / 1024.0 / 1024.0)
+    else "${bytes / 1024} KB"
+
+private val dateFmt = SimpleDateFormat("EEE, d MMM · h:mm a", Locale.getDefault())
+
+// ---------------- screen ----------------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MainScreen(player: AudioPlayer) {
+    val ctx = LocalContext.current
+    val running by RecorderState.serviceRunning.collectAsState()
+    val recording by RecorderState.recording.collectAsState()
+    val startedAt by RecorderState.recordingStartedAt.collectAsState()
+    val presses by RecorderState.pressCount.collectAsState()
+    val changed by RecorderState.recordingsChanged.collectAsState()
+
+    var micOk by remember { mutableStateOf(hasPerm(ctx, Manifest.permission.RECORD_AUDIO)) }
+    var batteryOk by remember { mutableStateOf(batteryUnrestricted(ctx)) }
+    var refresh by remember { mutableIntStateOf(0) }
+
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { micOk = hasPerm(ctx, Manifest.permission.RECORD_AUDIO) }
+
+    LaunchedEffect(Unit) { if (!micOk) permLauncher.launch(neededPerms()) }
+
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        val obs = LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_RESUME) {
+                micOk = hasPerm(ctx, Manifest.permission.RECORD_AUDIO)
+                batteryOk = batteryUnrestricted(ctx)
+                refresh++
+            }
+        }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs) }
     }
 
-    private fun onToggleService() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            Toast.makeText(this, "Microphone permission is required", Toast.LENGTH_LONG).show()
-            requestPermissions()
-            return
-        }
-        val intent = Intent(this, PowerButtonService::class.java)
-        if (PowerButtonService.isRunning) {
-            startService(intent.setAction(PowerButtonService.ACTION_STOP_SERVICE))
-        } else {
-            // Must be started while the app is on screen so Android lets it use the mic later.
-            startForegroundService(intent)
-        }
-        status.postDelayed({ refresh() }, 300)
+    val recordings = remember(changed, refresh, recording) { loadRecordings(ctx) }
+
+    LaunchedEffect(player.isPlaying) {
+        while (player.isPlaying) { player.poll(); delay(200) }
     }
 
-    private fun refresh() {
-        val running = PowerButtonService.isRunning
-        status.text = when {
-            PowerButtonService.isRecording -> "● RECORDING"
-            running -> "✅ Listening for 3 power presses"
-            else -> "⏸ Disabled"
-        }
-        toggleBtn.text = if (running) "Disable" else "Enable power-button recording"
+    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
-        list.removeAllViews()
-        val files = PowerButtonService.recordingsDir(this).listFiles()
-            ?.sortedByDescending { it.lastModified() }.orEmpty()
-        if (files.isEmpty()) list.addView(TextView(this).apply { text = "No recordings yet" })
-        files.forEach { f ->
-            list.addView(Button(this).apply {
-                text = "${f.name}  (${f.length() / 1024} KB)"
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                isAllCaps = false
-                setOnClickListener { play(f.absolutePath) }
-                setOnLongClickListener { f.delete(); refresh(); true }
-            })
+    Scaffold(
+        modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            LargeTopAppBar(
+                title = { Text("Power Recorder", fontWeight = FontWeight.SemiBold) },
+                scrollBehavior = scroll,
+                colors = TopAppBarDefaults.largeTopAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    scrolledContainerColor = MaterialTheme.colorScheme.background,
+                ),
+            )
+        }
+    ) { pad ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 16.dp, end = 16.dp,
+                top = pad.calculateTopPadding(), bottom = pad.calculateBottomPadding() + 24.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                RecorderCard(
+                    running = running, recording = recording, startedAt = startedAt,
+                    presses = presses,
+                    onRecordClick = {
+                        if (!micOk) permLauncher.launch(neededPerms()) else toggleRecordingNow(ctx)
+                    },
+                    onListeningChange = { on ->
+                        if (on && !micOk) permLauncher.launch(neededPerms()) else setListening(ctx, on)
+                    }
+                )
+            }
+            if (!micOk) item {
+                NoticeCard(Icons.Rounded.MicOff, "Microphone access needed",
+                    "Allow microphone access so the app can record.", "Allow") {
+                    permLauncher.launch(neededPerms())
+                }
+            }
+            if (!batteryOk) item {
+                NoticeCard(Icons.Rounded.BatteryAlert, "Keep running in background",
+                    "Allow unrestricted battery use so Android doesn't stop the power-button listener or long recordings.",
+                    "Allow") { askBatteryUnrestricted(ctx) }
+            }
+            item {
+                Text(
+                    "Recordings" + if (recordings.isNotEmpty()) "  ·  ${recordings.size}" else "",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(top = 12.dp, start = 4.dp)
+                )
+            }
+            if (recordings.isEmpty()) item { EmptyState() }
+            items(recordings, key = { it.absolutePath }) { f ->
+                RecordingRow(
+                    file = f, player = player,
+                    onDeleted = { if (player.currentPath == f.absolutePath) player.release(); refresh++ }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecorderCard(
+    running: Boolean,
+    recording: Boolean,
+    startedAt: Long,
+    presses: Int,
+    onRecordClick: () -> Unit,
+    onListeningChange: (Boolean) -> Unit,
+) {
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(recording) {
+        while (recording) { now = SystemClock.elapsedRealtime(); delay(250) }
+    }
+    val pulse = rememberInfiniteTransition(label = "pulse")
+    val ring by pulse.animateFloat(
+        1f, 1.18f,
+        infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "ring"
+    )
+    val buttonColor by animateColorAsState(
+        if (recording) Red else MaterialTheme.colorScheme.secondaryContainer, label = "btn"
+    )
+
+    Card(
+        shape = RoundedCornerShape(28.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(170.dp)) {
+                if (recording) {
+                    Box(
+                        Modifier.size(140.dp).scale(ring).clip(CircleShape)
+                            .background(Red.copy(alpha = 0.18f))
+                    )
+                }
+                Box(
+                    Modifier.size(128.dp).clip(CircleShape).background(buttonColor)
+                        .clickable(onClick = onRecordClick),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        if (recording) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                        contentDescription = if (recording) "Stop recording" else "Start recording",
+                        tint = Color.White, modifier = Modifier.size(56.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                when {
+                    recording -> formatClock(now - startedAt)
+                    running -> "Ready"
+                    else -> "Trigger off"
+                },
+                fontSize = if (recording) 40.sp else 28.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                when {
+                    recording -> "Recording · press power 3× to stop"
+                    running -> "Press power 3× to start recording"
+                    else -> "Turn on the trigger below, or tap the mic"
+                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            if (running) {
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    repeat(PowerButtonService.PRESSES_REQUIRED) { i ->
+                        Box(
+                            Modifier.size(10.dp).clip(CircleShape).background(
+                                if (i < presses) Green else Color.White.copy(alpha = 0.15f)
+                            )
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.background.copy(alpha = 0.6f)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.GraphicEq, null, tint = if (running) Green else Color.Gray)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Power-button trigger", fontWeight = FontWeight.Medium)
+                        Text(
+                            if (running) "On — works locked or unlocked" else "Off",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = running, onCheckedChange = onListeningChange)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoticeCard(
+    icon: ImageVector, title: String, body: String, action: String, onAction: () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF2A2016))
+    ) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = Color(0xFFFFB224))
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, fontWeight = FontWeight.Medium)
+                Text(body, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.width(8.dp))
+            FilledTonalButton(onClick = onAction) { Text(action) }
+        }
+    }
+}
+
+@Composable
+private fun EmptyState() {
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 40.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(Icons.Rounded.Mic, null, tint = Color.White.copy(alpha = 0.25f),
+            modifier = Modifier.size(48.dp))
+        Spacer(Modifier.height(8.dp))
+        Text("No recordings yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun RecordingRow(file: File, player: AudioPlayer, onDeleted: () -> Unit) {
+    val ctx = LocalContext.current
+    val duration by produceState(0L, file) {
+        value = withContext(Dispatchers.IO) { audioDurationMs(file) }
+    }
+    val isCurrent = player.currentPath == file.absolutePath
+    var menu by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column(Modifier.padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                FilledTonalIconButton(onClick = { player.toggle(ctx, file) }) {
+                    Icon(
+                        if (isCurrent && player.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = "Play"
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        dateFmt.format(Date(file.lastModified())),
+                        fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        "${formatClock(duration)}  ·  ${formatSize(file.length())}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = { shareRecording(ctx, file) }) {
+                    Icon(Icons.Rounded.Share, contentDescription = "Share")
+                }
+                Box {
+                    IconButton(onClick = { menu = true }) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "More")
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Open with…") },
+                            leadingIcon = { Icon(Icons.Rounded.OpenInNew, null) },
+                            onClick = { menu = false; openRecordingWith(ctx, file) })
+                        DropdownMenuItem(
+                            text = { Text("Save to phone storage") },
+                            leadingIcon = { Icon(Icons.Rounded.SaveAlt, null) },
+                            onClick = { menu = false; saveToPhone(ctx, file) })
+                        DropdownMenuItem(
+                            text = { Text("Delete") },
+                            leadingIcon = { Icon(Icons.Rounded.Delete, null) },
+                            onClick = { menu = false; confirmDelete = true })
+                    }
+                }
+            }
+            if (isCurrent && player.durationMs > 0) {
+                Slider(
+                    value = player.positionMs.toFloat(),
+                    onValueChange = { player.seekTo(it.toInt()) },
+                    valueRange = 0f..player.durationMs.toFloat(),
+                    modifier = Modifier.padding(end = 8.dp)
+                )
+                Row(Modifier.fillMaxWidth().padding(end = 12.dp)) {
+                    Text(formatClock(player.positionMs.toLong()), style = MaterialTheme.typography.labelSmall)
+                    Spacer(Modifier.weight(1f))
+                    Text(formatClock(player.durationMs.toLong()), style = MaterialTheme.typography.labelSmall)
+                }
+            }
         }
     }
 
-    private fun play(path: String) {
-        player?.let { it.release(); player = null; return }
-        player = MediaPlayer().apply {
-            setDataSource(path)
-            setOnCompletionListener { it.release(); player = null }
-            prepare(); start()
-        }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete recording?") },
+            text = { Text("This can't be undone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    file.delete()
+                    onDeleted()
+                }) { Text("Delete", color = Red) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
+        )
     }
 }
