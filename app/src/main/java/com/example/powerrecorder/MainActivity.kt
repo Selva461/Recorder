@@ -42,6 +42,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryAlert
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
@@ -184,6 +186,20 @@ private fun toggleRecordingNow(ctx: Context) {
     )
 }
 
+private fun setCallListening(ctx: Context) {
+    ctx.startForegroundService(
+        Intent(ctx, CallRecordingService::class.java)
+            .setAction(CallRecordingService.ACTION_START_SERVICE)
+    )
+}
+
+private fun stopCallListening(ctx: Context) {
+    ctx.startService(
+        Intent(ctx, CallRecordingService::class.java)
+            .setAction(CallRecordingService.ACTION_STOP_SERVICE)
+    )
+}
+
 private fun formatClock(ms: Long): String {
     val s = ms / 1000
     val h = s / 3600
@@ -210,13 +226,26 @@ fun MainScreen(player: AudioPlayer) {
     val presses by RecorderState.pressCount.collectAsState()
     val changed by RecorderState.recordingsChanged.collectAsState()
 
+    val autoRecord by CallRecorderState.autoRecordEnabled.collectAsState()
+    val callRecording by CallRecorderState.recording.collectAsState()
+    val callChanged by CallRecorderState.recordingsChanged.collectAsState()
+
     var micOk by remember { mutableStateOf(hasPerm(ctx, Manifest.permission.RECORD_AUDIO)) }
+    var phoneOk by remember { mutableStateOf(hasPerm(ctx, Manifest.permission.READ_PHONE_STATE)) }
     var batteryOk by remember { mutableStateOf(batteryUnrestricted(ctx)) }
+    var isDialer by remember { mutableStateOf(DialerRoleHelper.isDefaultDialer(ctx)) }
     var refresh by remember { mutableIntStateOf(0) }
 
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { micOk = hasPerm(ctx, Manifest.permission.RECORD_AUDIO) }
+    ) {
+        micOk = hasPerm(ctx, Manifest.permission.RECORD_AUDIO)
+        phoneOk = hasPerm(ctx, Manifest.permission.READ_PHONE_STATE)
+    }
+
+    val dialerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { isDialer = DialerRoleHelper.isDefaultDialer(ctx) }
 
     LaunchedEffect(Unit) { if (!micOk) permLauncher.launch(neededPerms()) }
 
@@ -225,7 +254,9 @@ fun MainScreen(player: AudioPlayer) {
         val obs = LifecycleEventObserver { _, e ->
             if (e == Lifecycle.Event.ON_RESUME) {
                 micOk = hasPerm(ctx, Manifest.permission.RECORD_AUDIO)
+                phoneOk = hasPerm(ctx, Manifest.permission.READ_PHONE_STATE)
                 batteryOk = batteryUnrestricted(ctx)
+                isDialer = DialerRoleHelper.isDefaultDialer(ctx)
                 refresh++
             }
         }
@@ -233,7 +264,7 @@ fun MainScreen(player: AudioPlayer) {
         onDispose { owner.lifecycle.removeObserver(obs) }
     }
 
-    val recordings = remember(changed, refresh, recording) { loadRecordings(ctx) }
+    val recordings = remember(changed, callChanged, refresh, recording, callRecording) { loadRecordings(ctx) }
 
     LaunchedEffect(player.isPlaying) {
         while (player.isPlaying) { player.poll(); delay(200) }
@@ -285,6 +316,20 @@ fun MainScreen(player: AudioPlayer) {
                 NoticeCard(Icons.Rounded.BatteryAlert, "Keep running in background",
                     "Allow unrestricted battery use so Android doesn't stop the power-button listener or long recordings.",
                     "Allow") { askBatteryUnrestricted(ctx) }
+            }
+            item {
+                CallRecordingCard(
+                    isDialer = isDialer,
+                    autoRecord = autoRecord,
+                    onSetDefaultDialer = {
+                        if (!micOk || !phoneOk) permLauncher.launch(neededPerms())
+                        DialerRoleHelper.createRequestDialerRoleIntent(ctx)?.let { dialerLauncher.launch(it) }
+                    },
+                    onAutoRecordChange = { on ->
+                        CallRecorderState.autoRecordEnabled.value = on
+                        if (on) setCallListening(ctx) else stopCallListening(ctx)
+                    }
+                )
             }
             item {
                 Text(
@@ -396,7 +441,7 @@ private fun RecorderCard(
                     Icon(Icons.Rounded.GraphicEq, null, tint = if (running) Green else Color.Gray)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Power-button trigger", fontWeight = FontWeight.Medium)
+                        Text("Volume-button trigger", fontWeight = FontWeight.Medium)
                         Text(
                             if (running) "On — press volume up/down 3× in any app" else "Off",
                             style = MaterialTheme.typography.bodySmall,
@@ -406,6 +451,71 @@ private fun RecorderCard(
                     Switch(checked = running, onCheckedChange = onListeningChange)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CallRecordingCard(
+    isDialer: Boolean,
+    autoRecord: Boolean,
+    onSetDefaultDialer: () -> Unit,
+    onAutoRecordChange: (Boolean) -> Unit,
+) {
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column(Modifier.fillMaxWidth().padding(18.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Call, null, tint = if (isDialer) Green else MaterialTheme.colorScheme.secondary)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Call recording", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (isDialer) "Active — this app is your default phone app"
+                        else "Set this app as your default phone app to record calls",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (isDialer) {
+                    Icon(Icons.Rounded.CheckCircle, null, tint = Green)
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            if (!isDialer) {
+                FilledTonalButton(onClick = onSetDefaultDialer, modifier = Modifier.fillMaxWidth()) {
+                    Text("Set as default phone app")
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.background.copy(alpha = 0.6f)
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Auto-record every call", fontWeight = FontWeight.Medium)
+                            Text(
+                                "Starts when a call connects, stops when it ends",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(checked = autoRecord, onCheckedChange = onAutoRecordChange)
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "A recording notification stays visible during calls. Call recording laws vary by " +
+                    "region and often require consent — you are responsible for using it legally.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

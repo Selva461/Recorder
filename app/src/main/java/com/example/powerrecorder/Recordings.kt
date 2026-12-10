@@ -23,9 +23,12 @@ import java.io.FileInputStream
 private const val MIME = "audio/mp4"
 
 fun loadRecordings(context: Context): List<File> {
-    val current = RecorderState.currentFile.value
+    val inProgress = setOfNotNull(
+        RecorderState.currentFile.value,
+        CallRecorderState.currentFile.value,
+    )
     return PowerButtonService.recordingsDir(context)
-        .listFiles { f -> f.isFile && f.extension == "m4a" && f.absolutePath != current }
+        .listFiles { f -> f.isFile && f.extension == "m4a" && f.absolutePath !in inProgress }
         ?.sortedByDescending { it.lastModified() }
         .orEmpty()
 }
