@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Storage
@@ -81,7 +82,6 @@ fun SettingsScreen(onBack: () -> Unit, onShowTutorial: () -> Unit) {
     BackHandler(onBack = onBack)
 
     val theme by AppSettings.theme.collectAsState()
-    val shake by AppSettings.shakeEnabled.collectAsState()
     val appLock by AppSettings.appLock.collectAsState()
     val running by RecorderState.serviceRunning.collectAsState()
     val autoRecord by CallRecorderState.autoRecordEnabled.collectAsState()
@@ -155,29 +155,23 @@ fun SettingsScreen(onBack: () -> Unit, onShowTutorial: () -> Unit) {
                 }
             }
             item {
-                Section("Recording triggers", Icons.Rounded.GraphicEq) {
+                Section("Start & stop", Icons.Rounded.GraphicEq) {
                     SwitchRow(
-                        title = "Quick-record trigger",
-                        body = "Press volume or power 3 times in any app to start or stop. " +
-                            "One long buzz = started, two short = stopped.",
+                        title = "Background listener",
+                        body = "Needed for button and shake gestures. Runs with a small notification.",
                         checked = running,
                         onChange = { on ->
                             if (on && !hasPerm(ctx, Manifest.permission.RECORD_AUDIO)) permLauncher.launch(neededPerms())
                             else setTriggerListening(ctx, on)
                         },
                     )
-                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                    SwitchRow(
-                        title = "Shake to record",
-                        body = "Shake the phone firmly twice to start or stop. Works while the screen is on; " +
-                            "uses a little extra battery, so it's off by default.",
-                        checked = shake,
-                        icon = Icons.Rounded.Vibration,
-                        onChange = { on ->
-                            AppSettings.setShakeEnabled(on)
-                            refreshTriggerSettings(ctx)
-                        },
-                    )
+                    HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                    TriggerSettings(onChanged = { refreshTriggerSettings(ctx) })
+                }
+            }
+            item {
+                Section("Recording", Icons.Rounded.Mic) {
+                    RecordingSettings()
                 }
             }
             item {

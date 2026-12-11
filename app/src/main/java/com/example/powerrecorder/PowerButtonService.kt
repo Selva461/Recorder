@@ -48,18 +48,16 @@ object RecorderState {
 }
 
 /**
- * Foreground service that detects 3 quick button presses to start/stop recording.
- * Either gesture works, so a phone with a broken volume OR power key is still usable:
+ * Foreground service that listens for the user's start/stop gestures and records audio.
  *
- *  - VOLUME presses: each press changes a system volume setting, which we watch with a
- *    ContentObserver. If the volume is pinned at max/min (that press changes nothing), we
- *    nudge it one step back so the next press still registers.
- *  - POWER presses: each press turns the display on or off, which we read from DisplayManager
- *    and the SCREEN_ON/OFF broadcasts.
- *
- * Both sources feed one press counter, so 3 of either kind (or a mix) within PRESS_WINDOW_MS
- * toggles recording. Note: on phones where 3 power presses is the Emergency SOS shortcut,
- * that will fire too — disable it in Settings if you rely on the power-button trigger.
+ * Gestures are configurable in Settings (button, number of presses, time window, …):
+ *  - VOLUME presses: each press changes a system volume setting, watched with a ContentObserver.
+ *    The direction (up/down) is known from the change. If the volume is pinned at max/min we
+ *    nudge it one step so the next press is visible, and (optionally) restore it afterwards.
+ *  - POWER presses: each press turns the display on or off (DisplayManager + screen broadcasts).
+ *  - SHAKE: accelerometer, registered only while a shake gesture is configured.
+ * Only the sources actually used by the current gestures are registered, so unused triggers
+ * cost no battery and can't fire by accident.
  */
 class PowerButtonService : Service() {
 
@@ -67,11 +65,8 @@ class PowerButtonService : Service() {
         const val ACTION_STOP_SERVICE = "com.example.powerrecorder.STOP_SERVICE"
         const val ACTION_TOGGLE_RECORDING = "com.example.powerrecorder.TOGGLE"
         const val ACTION_REFRESH_SETTINGS = "com.example.powerrecorder.REFRESH_SETTINGS"
-        private const val SHAKE_THRESHOLD_G = 2.6f
-        private const val SHAKE_WINDOW_MS = 1200L
-        private const val SHAKE_COOLDOWN_MS = 2500L
-        const val PRESSES_REQUIRED = 3
-        const val PRESS_WINDOW_MS = 4000L
+        /** After a start/stop fires, ignore further presses for a moment so one burst can't do both. */
+        private const val AFTER_TOGGLE_COOLDOWN_MS = 1500L
         private const val CHANNEL_ID = "power_recorder"
         private const val NOTIFICATION_ID = 1
 
@@ -102,45 +97,80 @@ class PowerButtonService : Service() {
     private lateinit var displayManager: DisplayManager
     private var lastScreenOn: Boolean? = null
 
-    // Shake detection (optional, off by default). Two strong shakes within SHAKE_WINDOW_MS
-    // toggle recording. Only registered while the setting is on, to save battery.
+    // Shake detection: one strong jolt = one "press".
     private var sensorManager: SensorManager? = null
     private var shakeRegistered = false
-    private var lastShakeAt = 0L
-    private var shakeCount = 0
-    private var lastShakeToggleAt = 0L
+    private var lastJoltAt = 0L
     private val shakeListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
-            val (x, y, z) = Triple(event.values[0], event.values[1], event.values[2])
+            val x = event.values[0]; val y = event.values[1]; val z = event.values[2]
             val g = kotlin.math.sqrt(x * x + y * y + z * z) / SensorManager.GRAVITY_EARTH
-            if (g < SHAKE_THRESHOLD_G) return
+            if (g < AppSettings.shakeSensitivity.value.thresholdG) return
             val now = SystemClock.elapsedRealtime()
-            if (now - lastShakeAt < 250) return // same jolt
-            shakeCount = if (now - lastShakeAt > SHAKE_WINDOW_MS) 1 else shakeCount + 1
-            lastShakeAt = now
-            if (shakeCount >= 2 && now - lastShakeToggleAt > SHAKE_COOLDOWN_MS) {
-                shakeCount = 0
-                lastShakeToggleAt = now
-                toggleRecording()
-            }
+            if (now - lastJoltAt < 300) return // same jolt
+            lastJoltAt = now
+            onEvent(TriggerEvent.SHAKE)
         }
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
     }
 
-    private fun updateShakeListener() {
+    private var volumeRegistered = false
+    private var powerRegistered = false
+
+    // Gesture progress.
+    private var ignoreUntil = 0L
+    private var sequenceScreenWasOn = true
+    private var volumeBaseline: IntArray? = null
+
+    /** Registers exactly the detectors the current gestures need. */
+    private fun updateListeners() {
         AppSettings.init(this)
-        val want = AppSettings.shakeEnabled.value
+        val wantShake = AppSettings.needsShake()
+        val wantVolume = AppSettings.needsVolume()
+        val wantPower = AppSettings.needsPower()
+
         val sm = sensorManager ?: getSystemService(SensorManager::class.java).also { sensorManager = it }
-        if (want && !shakeRegistered) {
-            val accel = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
-            shakeRegistered = sm.registerListener(shakeListener, accel, SensorManager.SENSOR_DELAY_UI, handler)
-        } else if (!want && shakeRegistered) {
+        if (wantShake && !shakeRegistered) {
+            sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
+                shakeRegistered = sm.registerListener(shakeListener, it, SensorManager.SENSOR_DELAY_UI, handler)
+            }
+        } else if (!wantShake && shakeRegistered) {
             sm?.unregisterListener(shakeListener)
             shakeRegistered = false
         }
+
+        if (wantVolume && !volumeRegistered) {
+            lastVolumes = snapshotVolumes()
+            contentResolver.registerContentObserver(Settings.System.CONTENT_URI, true, volumeObserver)
+            volumeRegistered = true
+        } else if (!wantVolume && volumeRegistered) {
+            contentResolver.unregisterContentObserver(volumeObserver)
+            volumeRegistered = false
+        }
+
+        if (wantPower && !powerRegistered) {
+            lastScreenOn = isScreenOn()
+            displayManager.registerDisplayListener(displayListener, handler)
+            registerReceiver(screenReceiver, IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            })
+            powerRegistered = true
+        } else if (!wantPower && powerRegistered) {
+            runCatching { displayManager.unregisterDisplayListener(displayListener) }
+            runCatching { unregisterReceiver(screenReceiver) }
+            powerRegistered = false
+        }
+        resetSequence()
     }
 
-    private val resetPresses = Runnable { pressTimes.clear(); RecorderState.pressCount.value = 0 }
+    private val resetPresses = Runnable { resetSequence() }
+
+    private fun resetSequence() {
+        pressTimes.clear()
+        volumeBaseline = null
+        RecorderState.pressCount.value = 0
+    }
 
     private val volumeObserver = object : ContentObserver(handler) {
         override fun onChange(selfChange: Boolean) = checkVolumeChange()
@@ -164,18 +194,9 @@ class PowerButtonService : Service() {
         super.onCreate()
         createChannel()
         audioManager = getSystemService(AudioManager::class.java)
-        lastVolumes = snapshotVolumes()
-        contentResolver.registerContentObserver(
-            Settings.System.CONTENT_URI, true, volumeObserver
-        )
-        // Power-button detection via screen on/off.
         displayManager = getSystemService(DisplayManager::class.java)
-        lastScreenOn = isScreenOn()
-        displayManager.registerDisplayListener(displayListener, handler)
-        registerReceiver(screenReceiver, IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_SCREEN_ON)
-        })
+        AppSettings.init(this)
+        // Detectors are registered in onStartCommand via updateListeners().
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -189,7 +210,7 @@ class PowerButtonService : Service() {
             return START_NOT_STICKY
         }
         RecorderState.serviceRunning.value = true
-        updateShakeListener()
+        updateListeners()
         if (intent?.action == ACTION_TOGGLE_RECORDING) toggleRecording()
         refreshTile()
         return START_STICKY
@@ -197,10 +218,12 @@ class PowerButtonService : Service() {
 
     override fun onDestroy() {
         if (RecorderState.recording.value) stopRecording()
-        contentResolver.unregisterContentObserver(volumeObserver)
+        if (volumeRegistered) runCatching { contentResolver.unregisterContentObserver(volumeObserver) }
         if (shakeRegistered) sensorManager?.unregisterListener(shakeListener)
-        try { displayManager.unregisterDisplayListener(displayListener) } catch (_: Exception) {}
-        try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
+        if (powerRegistered) {
+            runCatching { displayManager.unregisterDisplayListener(displayListener) }
+            runCatching { unregisterReceiver(screenReceiver) }
+        }
         handler.removeCallbacksAndMessages(null)
         RecorderState.serviceRunning.value = false
         RecorderState.pressCount.value = 0
@@ -216,26 +239,29 @@ class PowerButtonService : Service() {
         }
 
     private fun checkVolumeChange() {
-        val now = IntArray(watchedStreams.size) { i ->
-            try { audioManager.getStreamVolume(watchedStreams[i]) } catch (_: Exception) { -1 }
-        }
-        var changedStream = -1
+        val previous = lastVolumes
+        val now = snapshotVolumes()
+        var changed = -1
         for (i in now.indices) {
-            if (lastVolumes.getOrElse(i) { -2 } != now[i]) { changedStream = i }
+            if (previous.getOrElse(i) { -2 } != now[i]) { changed = i; break }
         }
         lastVolumes = now
-        if (changedStream < 0) return
+        if (changed < 0) return
 
-        // Debounce: the observer can fire twice for one press. Ignore anything within 150 ms.
+        // Debounce: the observer can fire twice for one press.
         val t = SystemClock.elapsedRealtime()
         if (t - lastChangeAt < 150) return
         lastChangeAt = t
 
-        // If this stream just hit an extreme, nudge it one step back so the NEXT press is
-        // still a detectable change. Done quietly with no UI flag.
-        nudgeFromExtreme(watchedStreams[changedStream], now[changedStream])
+        val up = now[changed] > previous.getOrElse(changed) { now[changed] }
+        val event = if (up) TriggerEvent.VOLUME_UP else TriggerEvent.VOLUME_DOWN
+        // Remember the volume from before the first press, to restore it if a gesture completes.
+        if (pressTimes.isEmpty() && previous.size == now.size) volumeBaseline = previous.copyOf()
 
-        onPress()
+        if (onEvent(event)) {
+            // This press counted toward a gesture: keep the next press detectable at max/min.
+            nudgeFromExtreme(watchedStreams[changed], now[changed])
+        }
     }
 
     private fun nudgeFromExtreme(stream: Int, volume: Int) {
@@ -263,24 +289,62 @@ class PowerButtonService : Service() {
         val on = isScreenOn()
         val previous = lastScreenOn
         lastScreenOn = on
-        if (previous != null && previous != on) onPress()  // one power press = one on/off change
+        if (previous != null && previous != on) onEvent(TriggerEvent.POWER) // one press = one on/off change
     }
 
-    private fun onPress() {
+    /**
+     * Feeds one detected press into the current gesture (start when idle, stop when recording).
+     * Returns true if the press counted toward the gesture.
+     */
+    private fun onEvent(event: TriggerEvent): Boolean {
         val now = SystemClock.elapsedRealtime()
+        if (now < ignoreUntil) return false
+        val recording = RecorderState.recording.value
+        val gesture = if (recording) AppSettings.effectiveStop() else AppSettings.startGesture.value
+        if (!gesture.source.matches(event)) return false
+        if (recording && now - RecorderState.recordingStartedAt.value < AppSettings.stopGuardMs.value) return false
+
+        val window = AppSettings.pressWindowMs.value
+        while (pressTimes.isNotEmpty() && now - pressTimes.first() > window) pressTimes.removeFirst()
+        if (pressTimes.isEmpty()) {
+            // Screen state when the gesture began (a power press has already flipped it).
+            sequenceScreenWasOn = if (event == TriggerEvent.POWER) !isScreenOn() else isScreenOn()
+        }
         pressTimes.addLast(now)
-        while (pressTimes.isNotEmpty() && now - pressTimes.first() > PRESS_WINDOW_MS) {
-            pressTimes.removeFirst()
-        }
         handler.removeCallbacks(resetPresses)
-        if (pressTimes.size >= PRESSES_REQUIRED) {
-            pressTimes.clear()
-            RecorderState.pressCount.value = 0
-            toggleRecording()
-        } else {
+
+        if (pressTimes.size < gesture.presses) {
             RecorderState.pressCount.value = pressTimes.size
-            handler.postDelayed(resetPresses, PRESS_WINDOW_MS)
+            if (AppSettings.pressTicks.value) vibrate(longArrayOf(0, 25))
+            handler.postDelayed(resetPresses, window)
+            return true
         }
+
+        val allowed = when (AppSettings.triggerWhen.value) {
+            TriggerWhen.ALWAYS -> true
+            TriggerWhen.SCREEN_OFF -> !sequenceScreenWasOn
+            TriggerWhen.SCREEN_ON -> sequenceScreenWasOn
+        }
+        val baseline = volumeBaseline
+        resetSequence()
+        if (!allowed) return true
+        if (event != TriggerEvent.POWER && event != TriggerEvent.SHAKE && baseline != null &&
+            AppSettings.restoreVolume.value
+        ) restoreVolumes(baseline)
+        ignoreUntil = now + AFTER_TOGGLE_COOLDOWN_MS
+        toggleRecording()
+        return false // volume already restored; no nudge needed
+    }
+
+    private fun restoreVolumes(values: IntArray) {
+        for (i in watchedStreams.indices) {
+            val v = values.getOrNull(i) ?: continue
+            if (v < 0) continue
+            runCatching {
+                if (audioManager.getStreamVolume(watchedStreams[i]) != v) audioManager.setStreamVolume(watchedStreams[i], v, 0)
+            }
+        }
+        lastVolumes = snapshotVolumes()
     }
 
     private fun toggleRecording() {
@@ -289,27 +353,34 @@ class PowerButtonService : Service() {
 
     // ---------- Recording ----------
 
-    /**
-     * Tries the best setup first: CAMCORDER source records in stereo from the phone's
-     * multiple microphones, tuned for room sound (good for meetings with several voices).
-     * Falls back to the plain mono mic if the phone doesn't support it.
-     */
+    private data class RecorderConfig(val source: Int, val channels: Int, val rate: Int, val bitrate: Int)
+
+    /** Candidate setups for the chosen mic and quality, best first, ending with a safe fallback. */
+    private fun recorderConfigs(): List<RecorderConfig> {
+        val q = AppSettings.quality.value
+        val primary = when (AppSettings.mic.value) {
+            MicSource.AUTO, MicSource.ROOM -> MediaRecorder.AudioSource.CAMCORDER
+            MicSource.VOICE -> MediaRecorder.AudioSource.VOICE_RECOGNITION
+            MicSource.STANDARD -> MediaRecorder.AudioSource.MIC
+        }
+        return listOf(
+            RecorderConfig(primary, q.channels, q.rate, q.bitrate),
+            RecorderConfig(MediaRecorder.AudioSource.MIC, q.channels, q.rate, q.bitrate),
+            RecorderConfig(MediaRecorder.AudioSource.MIC, 1, 44_100, 96_000),
+        ).distinct()
+    }
+
     private fun createRecorder(file: File): MediaRecorder? {
-        val configs = listOf(
-            Triple(MediaRecorder.AudioSource.CAMCORDER, 2, 48_000),
-            Triple(MediaRecorder.AudioSource.MIC, 2, 48_000),
-            Triple(MediaRecorder.AudioSource.MIC, 1, 44_100),
-        )
-        for ((source, channels, rate) in configs) {
+        for (c in recorderConfigs()) {
             val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this)
                     else @Suppress("DEPRECATION") MediaRecorder()
             try {
-                r.setAudioSource(source)
+                r.setAudioSource(c.source)
                 r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                r.setAudioChannels(channels)
-                r.setAudioSamplingRate(rate)
-                r.setAudioEncodingBitRate(if (channels == 2) 192_000 else 128_000)
+                r.setAudioChannels(c.channels)
+                r.setAudioSamplingRate(c.rate)
+                r.setAudioEncodingBitRate(c.bitrate)
                 r.setOutputFile(file.absolutePath)
                 r.prepare()
                 r.start()
@@ -346,7 +417,8 @@ class PowerButtonService : Service() {
         wakeLock = (getSystemService(POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PowerRecorder:rec")
             .apply { setReferenceCounted(false); acquire(4 * 60 * 60 * 1000L) }
-        vibrate(longArrayOf(0, 400)) // one long buzz = started
+        AppSettings.autoStopMs.value.takeIf { it > 0 }?.let { handler.postDelayed(autoStop, it) }
+        vibrate(longArrayOf(0, 400), feedback = true) // one long buzz = started
         goForeground()
         refreshTile()
     }
@@ -366,7 +438,10 @@ class PowerButtonService : Service() {
         if (r == null) stopRecording()
     }
 
+    private val autoStop = Runnable { if (RecorderState.recording.value) stopRecording() }
+
     private fun stopRecording() {
+        handler.removeCallbacks(autoStop)
         try {
             recorder?.stop()
         } catch (_: Exception) {
@@ -381,7 +456,7 @@ class PowerButtonService : Service() {
         RecordingLibrary.notifyChanged()
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
-        vibrate(longArrayOf(0, 150, 150, 150)) // two short buzzes = stopped
+        vibrate(longArrayOf(0, 150, 150, 150), feedback = true) // two short buzzes = stopped
         goForeground()
         refreshTile()
     }
@@ -421,16 +496,24 @@ class PowerButtonService : Service() {
             val startedWallClock = System.currentTimeMillis() -
                 (SystemClock.elapsedRealtime() - RecorderState.recordingStartedAt.value)
             builder.setContentTitle("● Recording")
-                .setContentText("Press volume or power 3× to stop")
+                .setContentText(stopHint())
                 .setUsesChronometer(true)
                 .setWhen(startedWallClock)
                 .setShowWhen(true)
         } else {
             builder.setContentTitle("Ready")
-                .setContentText("Press volume or power 3× to start recording")
+                .setContentText(startHint())
                 .setShowWhen(false)
         }
         return builder.build()
+    }
+
+    private fun startHint(): String = AppSettings.startGesture.value.let {
+        if (it.source == TriggerSource.OFF) "Tap Record now to start" else it.describe().replaceFirstChar(Char::uppercase) + " to start"
+    }
+
+    private fun stopHint(): String = AppSettings.effectiveStop().let {
+        if (it.source == TriggerSource.OFF) "Tap Stop recording to stop" else it.describe().replaceFirstChar(Char::uppercase) + " to stop"
     }
 
     private fun createChannel() {
@@ -445,7 +528,9 @@ class PowerButtonService : Service() {
         } catch (_: Exception) {}
     }
 
-    private fun vibrate(pattern: LongArray) {
+    /** [feedback] = start/stop buzz, which the user can turn off; errors and ticks pass false. */
+    private fun vibrate(pattern: LongArray, feedback: Boolean = false) {
+        if (feedback && !AppSettings.vibrateFeedback.value) return
         val v: Vibrator = if (Build.VERSION.SDK_INT >= 31) {
             (getSystemService(VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
         } else {

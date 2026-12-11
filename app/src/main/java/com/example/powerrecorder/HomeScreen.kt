@@ -166,7 +166,10 @@ fun HomeScreen(
     val callChanged by CallRecorderState.recordingsChanged.collectAsState()
     val callRecording by CallRecorderState.recording.collectAsState()
     val sort by AppSettings.sort.collectAsState()
-    val shake by AppSettings.shakeEnabled.collectAsState()
+    val startGesture by AppSettings.startGesture.collectAsState()
+    val stopGestureSetting by AppSettings.stopGesture.collectAsState()
+    val stopSame by AppSettings.stopSameAsStart.collectAsState()
+    val stopGesture = if (stopSame) startGesture else stopGestureSetting
 
     var micOk by remember { mutableStateOf(hasPerm(ctx, Manifest.permission.RECORD_AUDIO)) }
     var batteryOk by remember { mutableStateOf(batteryUnrestricted(ctx)) }
@@ -309,7 +312,7 @@ fun HomeScreen(
                 item(key = "recorder") {
                     RecorderCard(
                         running = running, recording = recording, startedAt = startedAt,
-                        presses = presses, shake = shake,
+                        presses = presses, startGesture = startGesture, stopGesture = stopGesture,
                         onRecordClick = {
                             if (!micOk) permLauncher.launch(neededPerms()) else toggleRecordingNow(ctx)
                         },
@@ -545,7 +548,8 @@ private fun RecorderCard(
     recording: Boolean,
     startedAt: Long,
     presses: Int,
-    shake: Boolean,
+    startGesture: TriggerGesture,
+    stopGesture: TriggerGesture,
     onRecordClick: () -> Unit,
     onListeningChange: (Boolean) -> Unit,
 ) {
@@ -559,7 +563,9 @@ private fun RecorderCard(
         if (recording) BrandRed else MaterialTheme.colorScheme.secondaryContainer, label = "btn"
     )
     val iconTint = if (recording) Color.White else MaterialTheme.colorScheme.onSecondaryContainer
-    val how = "Press volume or power 3×" + if (shake) ", or shake twice" else ""
+    val next = if (recording) stopGesture else startGesture
+    fun hint(g: TriggerGesture, verb: String) =
+        if (g.source == TriggerSource.OFF) "Tap the button to $verb" else g.describe().replaceFirstChar(Char::uppercase) + " to $verb"
 
     Card(
         shape = RoundedCornerShape(28.dp),
@@ -593,17 +599,17 @@ private fun RecorderCard(
             )
             Text(
                 when {
-                    recording -> "Recording · $how to stop"
-                    running -> "$how to start"
+                    recording -> "Recording · " + hint(stopGesture, "stop").replaceFirstChar(Char::lowercase)
+                    running -> hint(startGesture, "start")
                     else -> "Turn on the trigger below, or tap the mic"
                 },
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
             )
-            if (running) {
+            if (running && next.source != TriggerSource.OFF) {
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    repeat(PowerButtonService.PRESSES_REQUIRED) { i ->
+                    repeat(next.presses) { i ->
                         Box(
                             Modifier.size(10.dp).clip(CircleShape).background(
                                 if (i < presses) SuccessGreen else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.15f)

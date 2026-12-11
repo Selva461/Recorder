@@ -1,0 +1,326 @@
+package com.example.powerrecorder
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+
+/** All start/stop gesture options. [onChanged] lets the running service pick up changes. */
+@Composable
+fun TriggerSettings(onChanged: () -> Unit) {
+    val start by AppSettings.startGesture.collectAsState()
+    val stop by AppSettings.stopGesture.collectAsState()
+    val same by AppSettings.stopSameAsStart.collectAsState()
+    val window by AppSettings.pressWindowMs.collectAsState()
+    val guard by AppSettings.stopGuardMs.collectAsState()
+    val whenActive by AppSettings.triggerWhen.collectAsState()
+    val restore by AppSettings.restoreVolume.collectAsState()
+    val vibrate by AppSettings.vibrateFeedback.collectAsState()
+    val ticks by AppSettings.pressTicks.collectAsState()
+    val sensitivity by AppSettings.shakeSensitivity.collectAsState()
+
+    val effectiveStop = if (same) start else stop
+    val usesVolume = start.source.usesVolume || effectiveStop.source.usesVolume
+    val usesPower = start.source.usesPower || effectiveStop.source.usesPower
+    val usesShake = start.source == TriggerSource.SHAKE || effectiveStop.source == TriggerSource.SHAKE
+
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        GestureEditor(
+            title = "Start recording",
+            gesture = start,
+            onChange = { AppSettings.setStartGesture(it); onChanged() },
+        )
+
+        Column {
+            SettingSwitch(
+                title = "Stop the same way",
+                body = if (same) "Stop with: ${start.describe()}" else "Use a different gesture to stop",
+                checked = same,
+                onChange = { AppSettings.setStopSameAsStart(it); onChanged() },
+            )
+            if (!same) {
+                Spacer(Modifier.height(10.dp))
+                GestureEditor(
+                    title = "Stop recording",
+                    gesture = stop,
+                    onChange = { AppSettings.setStopGesture(it); onChanged() },
+                )
+            }
+        }
+
+        Summary(start, effectiveStop)
+
+        if (start.source.usesVolume && start.presses <= 3 && start.source != TriggerSource.VOLUME_UP &&
+            start.source != TriggerSource.VOLUME_DOWN
+        ) {
+            Hint("Starting by accident when you change the volume? Pick \"Volume up only\", " +
+                "\"Volume down only\", the power button, or raise the number of presses to 4 or more.")
+        }
+        if (usesPower && (start.presses == 3 || start.presses == 5 || effectiveStop.presses == 3 || effectiveStop.presses == 5)) {
+            Hint("Many phones open Emergency SOS after 3 or 5 power presses. Use 4 or 6 presses, " +
+                "or turn off the SOS shortcut in your phone's Safety settings.")
+        }
+
+        HorizontalDivider()
+
+        Labeled("Time to finish the presses") {
+            Chips(
+                options = AppSettings.WINDOW_CHOICES,
+                selected = window,
+                label = { "${it / 1000} s" },
+                onSelect = { AppSettings.setPressWindowMs(it); onChanged() },
+            )
+        }
+        Labeled("Ignore the stop gesture right after starting") {
+            Chips(
+                options = AppSettings.STOP_GUARD_CHOICES,
+                selected = guard,
+                label = { if (it == 0L) "Off" else if (it < 60_000) "${it / 1000} s" else "${it / 60_000} min" },
+                onSelect = { AppSettings.setStopGuardMs(it); onChanged() },
+            )
+        }
+        Labeled("Gestures work") {
+            Dropdown(
+                value = whenActive.label,
+                options = TriggerWhen.entries,
+                optionLabel = { it.label },
+                onSelect = { AppSettings.setTriggerWhen(it); onChanged() },
+            )
+        }
+        if (usesShake) {
+            Labeled("Shake sensitivity") {
+                Chips(
+                    options = ShakeSensitivity.entries,
+                    selected = sensitivity,
+                    label = { it.label },
+                    onSelect = { AppSettings.setShakeSensitivity(it); onChanged() },
+                )
+            }
+        }
+
+        HorizontalDivider()
+
+        if (usesVolume) {
+            SettingSwitch(
+                title = "Restore volume afterwards",
+                body = "Put the volume back where it was after a volume-button gesture.",
+                checked = restore,
+                onChange = { AppSettings.setRestoreVolume(it); onChanged() },
+            )
+        }
+        SettingSwitch(
+            title = "Vibrate on start and stop",
+            body = "One long buzz when recording starts, two short when it stops.",
+            checked = vibrate,
+            onChange = { AppSettings.setVibrateFeedback(it); onChanged() },
+        )
+        SettingSwitch(
+            title = "Tick on each press",
+            body = "A tiny vibration for every press that counts, so you know where you are.",
+            checked = ticks,
+            onChange = { AppSettings.setPressTicks(it); onChanged() },
+        )
+
+        TextButton(onClick = { AppSettings.resetTriggers(); onChanged() }) {
+            Icon(Icons.Rounded.RestartAlt, null)
+            Spacer(Modifier.width(8.dp))
+            Text("Reset gestures to default")
+        }
+    }
+}
+
+/** Quality, microphone and auto-stop options for voice recordings. */
+@Composable
+fun RecordingSettings() {
+    val quality by AppSettings.quality.collectAsState()
+    val mic by AppSettings.mic.collectAsState()
+    val autoStop by AppSettings.autoStopMs.collectAsState()
+
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Labeled("Quality") {
+            Chips(
+                options = RecordingQuality.entries,
+                selected = quality,
+                label = { it.label },
+                onSelect = { AppSettings.setQuality(it) },
+            )
+            Text(quality.detail, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+        }
+        Labeled("Microphone") {
+            Dropdown(
+                value = mic.label,
+                options = MicSource.entries,
+                optionLabel = { it.label },
+                onSelect = { AppSettings.setMic(it) },
+            )
+            Text(mic.detail, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+        }
+        Labeled("Stop automatically after") {
+            Chips(
+                options = AppSettings.AUTO_STOP_CHOICES,
+                selected = autoStop,
+                label = {
+                    when {
+                        it == 0L -> "Never"
+                        it < 3_600_000L -> "${it / 60_000} min"
+                        else -> "${it / 3_600_000} h"
+                    }
+                },
+                onSelect = { AppSettings.setAutoStopMs(it) },
+            )
+        }
+        Text(
+            "Changes apply to the next recording. If the phone can't use the chosen setup, the app " +
+                "falls back to the standard microphone automatically.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+// ---------------- building blocks ----------------
+
+@Composable
+private fun GestureEditor(title: String, gesture: TriggerGesture, onChange: (TriggerGesture) -> Unit) {
+    Column {
+        Text(title, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(8.dp))
+        Dropdown(
+            value = gesture.source.label,
+            options = TriggerSource.entries,
+            optionLabel = { it.label },
+            onSelect = { onChange(gesture.copy(source = it)) },
+        )
+        if (gesture.source != TriggerSource.OFF) {
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (gesture.source == TriggerSource.SHAKE) "Number of shakes" else "Number of presses",
+                    modifier = Modifier.weight(1f),
+                )
+                FilledTonalIconButton(
+                    onClick = { onChange(gesture.copy(presses = gesture.presses - 1)) },
+                    enabled = gesture.presses > AppSettings.MIN_PRESSES,
+                ) { Icon(Icons.Rounded.Remove, "Fewer") }
+                Text("${gesture.presses}", style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(horizontal = 16.dp))
+                FilledTonalIconButton(
+                    onClick = { onChange(gesture.copy(presses = gesture.presses + 1)) },
+                    enabled = gesture.presses < AppSettings.MAX_PRESSES,
+                ) { Icon(Icons.Rounded.Add, "More") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Summary(start: TriggerGesture, stop: TriggerGesture) {
+    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.background.copy(alpha = 0.6f)) {
+        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+            Text("Start: " + if (start.source == TriggerSource.OFF) "app, notification or tile" else start.describe(),
+                fontWeight = FontWeight.Medium)
+            Text("Stop: " + if (stop.source == TriggerSource.OFF) "app, notification or tile" else stop.describe(),
+                fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+@Composable
+private fun Hint(text: String) {
+    Row(verticalAlignment = Alignment.Top) {
+        Icon(Icons.Rounded.Info, null, tint = WarningAmber, modifier = Modifier.padding(top = 2.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun Labeled(label: String, content: @Composable () -> Unit) {
+    Column {
+        Text(label, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(8.dp))
+        content()
+    }
+}
+
+@Composable
+private fun <T> Chips(options: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.forEach { o ->
+            FilterChip(selected = o == selected, onClick = { onSelect(o) }, label = { Text(label(o)) })
+        }
+    }
+}
+
+@Composable
+private fun <T> Dropdown(value: String, options: List<T>, optionLabel: (T) -> String, onSelect: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.background.copy(alpha = 0.6f),
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { open = true },
+        ) {
+            Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(value, modifier = Modifier.weight(1f))
+                Icon(Icons.Rounded.ArrowDropDown, null)
+            }
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { o ->
+                DropdownMenuItem(text = { Text(optionLabel(o)) }, onClick = { open = false; onSelect(o) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitch(title: String, body: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = FontWeight.Medium)
+            Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(8.dp))
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
