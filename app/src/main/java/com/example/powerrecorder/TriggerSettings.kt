@@ -257,14 +257,23 @@ fun RecordingSettings() {
 
 @Composable
 private fun GestureEditor(title: String, gesture: TriggerGesture, onChange: (TriggerGesture) -> Unit) {
+    var showGuide by remember { mutableStateOf(false) }
     Column {
         Text(title, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(8.dp))
         Dropdown(
             value = gesture.source.label,
+            valueIcon = gesture.source.icon(),
             options = TriggerSource.entries,
             optionLabel = { it.label },
-            onSelect = { if (it != gesture.source) onChange(TriggerGesture(it, it.defaultPresses)) },
+            optionDetail = { it.oneLine() },
+            optionIcon = { it.icon() },
+            onSelect = {
+                if (it != gesture.source) {
+                    onChange(TriggerGesture(it, it.defaultPresses))
+                    showGuide = true // explain the new gesture straight away
+                }
+            },
         )
         if (gesture.source != TriggerSource.OFF) {
             Spacer(Modifier.height(10.dp))
@@ -282,7 +291,13 @@ private fun GestureEditor(title: String, gesture: TriggerGesture, onChange: (Tri
                 ) { Icon(Icons.Rounded.Add, "More") }
             }
         }
+        TextButton(onClick = { showGuide = true }) {
+            Icon(Icons.Rounded.Info, null)
+            Spacer(Modifier.width(8.dp))
+            Text(if (gesture.source == TriggerSource.OFF) "How to start and stop" else "How to do it & practise")
+        }
     }
+    if (showGuide) GestureGuideDialog(gesture = gesture, onDismiss = { showGuide = false })
 }
 
 @Composable
@@ -325,7 +340,15 @@ private fun <T> Chips(options: List<T>, selected: T, label: (T) -> String, onSel
 }
 
 @Composable
-private fun <T> Dropdown(value: String, options: List<T>, optionLabel: (T) -> String, onSelect: (T) -> Unit) {
+private fun <T> Dropdown(
+    value: String,
+    options: List<T>,
+    optionLabel: (T) -> String,
+    onSelect: (T) -> Unit,
+    valueIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    optionDetail: ((T) -> String)? = null,
+    optionIcon: ((T) -> androidx.compose.ui.graphics.vector.ImageVector)? = null,
+) {
     var open by remember { mutableStateOf(false) }
     Box {
         Surface(
@@ -334,13 +357,31 @@ private fun <T> Dropdown(value: String, options: List<T>, optionLabel: (T) -> St
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { open = true },
         ) {
             Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (valueIcon != null) {
+                    Icon(valueIcon, null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(10.dp))
+                }
                 Text(value, modifier = Modifier.weight(1f))
                 Icon(Icons.Rounded.ArrowDropDown, null)
             }
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             options.forEach { o ->
-                DropdownMenuItem(text = { Text(optionLabel(o)) }, onClick = { open = false; onSelect(o) })
+                DropdownMenuItem(
+                    leadingIcon = if (optionIcon != null) {
+                        { Icon(optionIcon(o), null) }
+                    } else null,
+                    text = {
+                        Column(Modifier.padding(vertical = 4.dp)) {
+                            Text(optionLabel(o))
+                            if (optionDetail != null) {
+                                Text(optionDetail(o), style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    },
+                    onClick = { open = false; onSelect(o) },
+                )
             }
         }
     }

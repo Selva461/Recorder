@@ -45,6 +45,10 @@ object RecorderState {
     val currentFile = MutableStateFlow<String?>(null)
     val pressCount = MutableStateFlow(0)            // presses detected in the current window
     val recordingsChanged = MutableStateFlow(0)
+    /** While set, the service counts this gesture for practice and never starts/stops recording. */
+    val practiceGesture = MutableStateFlow<TriggerGesture?>(null)
+    /** Incremented each time a practice gesture is completed. */
+    val practiceSuccess = MutableStateFlow(0)
 }
 
 /**
@@ -278,9 +282,12 @@ class PowerButtonService : Service() {
         val now = SystemClock.elapsedRealtime()
         if (now < ignoreUntil) return false
         val recording = RecorderState.recording.value
-        val gesture = if (recording) AppSettings.effectiveStop() else AppSettings.startGesture.value
+        val practice = RecorderState.practiceGesture.value
+        val gesture = practice ?: if (recording) AppSettings.effectiveStop() else AppSettings.startGesture.value
         if (!gesture.source.matches(event)) return false
-        if (recording && now - RecorderState.recordingStartedAt.value < AppSettings.stopGuardMs.value) return false
+        if (practice == null && recording &&
+            now - RecorderState.recordingStartedAt.value < AppSettings.stopGuardMs.value
+        ) return false
 
         val window = AppSettings.pressWindowMs.value
         while (pressTimes.isNotEmpty() && now - pressTimes.first() > window) pressTimes.removeFirst()
@@ -296,6 +303,18 @@ class PowerButtonService : Service() {
             if (AppSettings.pressTicks.value) vibrate(longArrayOf(0, 25))
             handler.postDelayed(resetPresses, window)
             return true
+        }
+
+        if (practice != null) {
+            val base = volumeBaseline
+            resetSequence()
+            if ((event == TriggerEvent.VOLUME_UP || event == TriggerEvent.VOLUME_DOWN) && base != null &&
+                AppSettings.restoreVolume.value
+            ) restoreVolumes(base)
+            ignoreUntil = now + 800
+            RecorderState.practiceSuccess.value++
+            vibrate(longArrayOf(0, 60, 80, 60))
+            return false
         }
 
         val allowed = when (AppSettings.triggerWhen.value) {
