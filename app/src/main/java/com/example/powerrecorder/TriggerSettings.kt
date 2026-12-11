@@ -55,11 +55,19 @@ fun TriggerSettings(onChanged: () -> Unit) {
     val vibrate by AppSettings.vibrateFeedback.collectAsState()
     val ticks by AppSettings.pressTicks.collectAsState()
     val sensitivity by AppSettings.shakeSensitivity.collectAsState()
+    val motionScreenOff by AppSettings.motionScreenOff.collectAsState()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val sensorManager = remember { ctx.getSystemService(android.hardware.SensorManager::class.java) }
+    fun hasSensor(type: Int) = sensorManager?.getDefaultSensor(type) != null
 
     val effectiveStop = if (same) start else stop
     val usesVolume = start.source.usesVolume || effectiveStop.source.usesVolume
     val usesPower = start.source.usesPower || effectiveStop.source.usesPower
-    val usesShake = start.source == TriggerSource.SHAKE || effectiveStop.source == TriggerSource.SHAKE
+    val sources = setOf(start.source, effectiveStop.source)
+    val usesMotion = sources.any { it.isMotion }
+    val usesSensitivity = sources.any {
+        it == TriggerSource.SHAKE || it == TriggerSource.BACK_TAP || it == TriggerSource.TWIST
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         GestureEditor(
@@ -93,6 +101,24 @@ fun TriggerSettings(onChanged: () -> Unit) {
             Hint("Starting by accident when you change the volume? Pick \"Volume up only\", " +
                 "\"Volume down only\", the power button, or raise the number of presses to 4 or more.")
         }
+        if (TriggerSource.FLIP_DOWN in sources) {
+            Hint("Placing the phone face down for any reason (for example on a table) will trigger this. " +
+                "Great for meetings: put the phone down to start, turn it over to stop.")
+        }
+        if (TriggerSource.BACK_TAP in sources) {
+            Hint("Tap firmly on the back with a fingertip. Works best when the phone is held still or lying " +
+                "flat; walking or bumps can be missed or counted. Try the sensitivity setting below.")
+        }
+        if (TriggerSource.WAVE in sources) {
+            Hint("Pass your hand over the top of the screen (near the earpiece), quickly. Covering it for " +
+                "longer, like in a pocket or during a call, doesn't count.")
+        }
+        if (TriggerSource.TWIST in sources && !hasSensor(android.hardware.Sensor.TYPE_GYROSCOPE)) {
+            Hint("This phone has no gyroscope, so Twist can't work on it. Pick another gesture.")
+        }
+        if (TriggerSource.WAVE in sources && !hasSensor(android.hardware.Sensor.TYPE_PROXIMITY)) {
+            Hint("This phone has no proximity sensor, so Wave can't work on it. Pick another gesture.")
+        }
         if (usesPower && (start.presses == 3 || start.presses == 5 || effectiveStop.presses == 3 || effectiveStop.presses == 5)) {
             Hint("Many phones open Emergency SOS after 3 or 5 power presses. Use 4 or 6 presses, " +
                 "or turn off the SOS shortcut in your phone's Safety settings.")
@@ -124,8 +150,8 @@ fun TriggerSettings(onChanged: () -> Unit) {
                 onSelect = { AppSettings.setTriggerWhen(it); onChanged() },
             )
         }
-        if (usesShake) {
-            Labeled("Shake sensitivity") {
+        if (usesSensitivity) {
+            Labeled("Motion sensitivity (shake, tap, twist)") {
                 Chips(
                     options = ShakeSensitivity.entries,
                     selected = sensitivity,
@@ -133,6 +159,16 @@ fun TriggerSettings(onChanged: () -> Unit) {
                     onSelect = { AppSettings.setShakeSensitivity(it); onChanged() },
                 )
             }
+        }
+
+        if (usesMotion) {
+            SettingSwitch(
+                title = "Motion gestures with the screen off",
+                body = "Android pauses motion sensors when the screen is off. Turn this on to keep them " +
+                    "working; it keeps the processor awake and uses noticeably more battery.",
+                checked = motionScreenOff,
+                onChange = { AppSettings.setMotionScreenOff(it); onChanged() },
+            )
         }
 
         HorizontalDivider()
@@ -228,18 +264,15 @@ private fun GestureEditor(title: String, gesture: TriggerGesture, onChange: (Tri
             value = gesture.source.label,
             options = TriggerSource.entries,
             optionLabel = { it.label },
-            onSelect = { onChange(gesture.copy(source = it)) },
+            onSelect = { if (it != gesture.source) onChange(TriggerGesture(it, it.defaultPresses)) },
         )
         if (gesture.source != TriggerSource.OFF) {
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (gesture.source == TriggerSource.SHAKE) "Number of shakes" else "Number of presses",
-                    modifier = Modifier.weight(1f),
-                )
+                Text("Number of ${gesture.source.noun}", modifier = Modifier.weight(1f))
                 FilledTonalIconButton(
                     onClick = { onChange(gesture.copy(presses = gesture.presses - 1)) },
-                    enabled = gesture.presses > AppSettings.MIN_PRESSES,
+                    enabled = gesture.presses > gesture.source.minPresses,
                 ) { Icon(Icons.Rounded.Remove, "Fewer") }
                 Text("${gesture.presses}", style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.padding(horizontal = 16.dp))

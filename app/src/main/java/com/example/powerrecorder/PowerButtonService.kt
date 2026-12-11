@@ -55,7 +55,7 @@ object RecorderState {
  *    The direction (up/down) is known from the change. If the volume is pinned at max/min we
  *    nudge it one step so the next press is visible, and (optionally) restore it afterwards.
  *  - POWER presses: each press turns the display on or off (DisplayManager + screen broadcasts).
- *  - SHAKE: accelerometer, registered only while a shake gesture is configured.
+ *  - Motion (shake, back tap, twist, flip, wave): see [MotionDetector].
  * Only the sources actually used by the current gestures are registered, so unused triggers
  * cost no battery and can't fire by accident.
  */
@@ -97,22 +97,8 @@ class PowerButtonService : Service() {
     private lateinit var displayManager: DisplayManager
     private var lastScreenOn: Boolean? = null
 
-    // Shake detection: one strong jolt = one "press".
-    private var sensorManager: SensorManager? = null
-    private var shakeRegistered = false
-    private var lastJoltAt = 0L
-    private val shakeListener = object : SensorEventListener {
-        override fun onSensorChanged(event: SensorEvent) {
-            val x = event.values[0]; val y = event.values[1]; val z = event.values[2]
-            val g = kotlin.math.sqrt(x * x + y * y + z * z) / SensorManager.GRAVITY_EARTH
-            if (g < AppSettings.shakeSensitivity.value.thresholdG) return
-            val now = SystemClock.elapsedRealtime()
-            if (now - lastJoltAt < 300) return // same jolt
-            lastJoltAt = now
-            onEvent(TriggerEvent.SHAKE)
-        }
-        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
-    }
+    // Shake, back tap, twist, flip and wave gestures.
+    private var motion: MotionDetector? = null
 
     private var volumeRegistered = false
     private var powerRegistered = false
@@ -125,19 +111,11 @@ class PowerButtonService : Service() {
     /** Registers exactly the detectors the current gestures need. */
     private fun updateListeners() {
         AppSettings.init(this)
-        val wantShake = AppSettings.needsShake()
         val wantVolume = AppSettings.needsVolume()
         val wantPower = AppSettings.needsPower()
 
-        val sm = sensorManager ?: getSystemService(SensorManager::class.java).also { sensorManager = it }
-        if (wantShake && !shakeRegistered) {
-            sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
-                shakeRegistered = sm.registerListener(shakeListener, it, SensorManager.SENSOR_DELAY_UI, handler)
-            }
-        } else if (!wantShake && shakeRegistered) {
-            sm?.unregisterListener(shakeListener)
-            shakeRegistered = false
-        }
+        val detector = motion ?: MotionDetector(this, handler) { onEvent(it) }.also { motion = it }
+        detector.update()
 
         if (wantVolume && !volumeRegistered) {
             lastVolumes = snapshotVolumes()
@@ -219,7 +197,7 @@ class PowerButtonService : Service() {
     override fun onDestroy() {
         if (RecorderState.recording.value) stopRecording()
         if (volumeRegistered) runCatching { contentResolver.unregisterContentObserver(volumeObserver) }
-        if (shakeRegistered) sensorManager?.unregisterListener(shakeListener)
+        motion?.release()
         if (powerRegistered) {
             runCatching { displayManager.unregisterDisplayListener(displayListener) }
             runCatching { unregisterReceiver(screenReceiver) }
@@ -328,7 +306,7 @@ class PowerButtonService : Service() {
         val baseline = volumeBaseline
         resetSequence()
         if (!allowed) return true
-        if (event != TriggerEvent.POWER && event != TriggerEvent.SHAKE && baseline != null &&
+        if ((event == TriggerEvent.VOLUME_UP || event == TriggerEvent.VOLUME_DOWN) && baseline != null &&
             AppSettings.restoreVolume.value
         ) restoreVolumes(baseline)
         ignoreUntil = now + AFTER_TOGGLE_COOLDOWN_MS

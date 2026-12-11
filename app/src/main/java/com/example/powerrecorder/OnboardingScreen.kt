@@ -59,7 +59,7 @@ private val PAGES = listOf(
             "searchable and easy to share."),
     Page(Icons.Rounded.TouchApp, "Quick-record trigger",
         "Press the volume or power button 3 times quickly, from any app, to start recording. Do it again to stop.\n\n" +
-            "One long buzz = started · two short buzzes = stopped.\n\nYou can change the button, number of presses, or use a shake in Settings → Start & stop."),
+            "One long buzz = started · two short buzzes = stopped.\n\nIn Settings → Start & stop you can change the button and number of presses, or use a shake, back tap, twist, flip or wave instead."),
     Page(Icons.Rounded.BatteryChargingFull, "Permissions",
         "The app needs the microphone, and notifications to show that it's recording. Allowing unrestricted " +
             "battery stops Android from closing the trigger in the background."),

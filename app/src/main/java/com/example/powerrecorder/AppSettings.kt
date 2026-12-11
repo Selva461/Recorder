@@ -16,38 +16,64 @@ enum class SortOrder(val label: String) {
 }
 
 /** What the user presses (or does) to start or stop recording. */
-enum class TriggerSource(val label: String, val short: String) {
-    ANY_BUTTON("Volume or power button", "volume or power"),
-    VOLUME_ANY("Volume button (up or down)", "volume"),
-    VOLUME_UP("Volume up only", "volume up"),
-    VOLUME_DOWN("Volume down only", "volume down"),
-    POWER("Power button", "power"),
-    SHAKE("Shake the phone", "shake"),
-    OFF("Off (app, notification or tile only)", "off");
+enum class TriggerSource(val label: String, val noun: String, val minPresses: Int, val defaultPresses: Int) {
+    ANY_BUTTON("Volume or power button", "presses", 2, 3),
+    VOLUME_ANY("Volume button (up or down)", "presses", 2, 3),
+    VOLUME_UP("Volume up only", "presses", 2, 3),
+    VOLUME_DOWN("Volume down only", "presses", 2, 3),
+    POWER("Power button", "presses", 2, 4),
+    SHAKE("Shake the phone", "shakes", 2, 2),
+    BACK_TAP("Tap the back of the phone", "taps", 2, 3),
+    TWIST("Twist the wrist (quick flick)", "twists", 1, 2),
+    FLIP_DOWN("Place the phone face down", "times", 1, 1),
+    FLIP_UP("Turn the phone face up", "times", 1, 1),
+    WAVE("Wave a hand over the screen", "waves", 1, 2),
+    OFF("Off (app, notification or tile only)", "", 1, 1);
 
     val usesVolume get() = this == ANY_BUTTON || this == VOLUME_ANY || this == VOLUME_UP || this == VOLUME_DOWN
     val usesPower get() = this == ANY_BUTTON || this == POWER
+    val usesAccelerometer get() = this == SHAKE || this == BACK_TAP || this == FLIP_DOWN || this == FLIP_UP
+    val usesGyroscope get() = this == TWIST
+    val usesProximity get() = this == WAVE
+    val isMotion get() = usesAccelerometer || usesGyroscope || usesProximity
 }
 
 /** Something the trigger service detected. */
-enum class TriggerEvent { VOLUME_UP, VOLUME_DOWN, POWER, SHAKE }
+enum class TriggerEvent { VOLUME_UP, VOLUME_DOWN, POWER, SHAKE, BACK_TAP, TWIST, FLIP_DOWN, FLIP_UP, WAVE }
 
 fun TriggerSource.matches(e: TriggerEvent): Boolean = when (this) {
-    TriggerSource.ANY_BUTTON -> e != TriggerEvent.SHAKE
+    TriggerSource.ANY_BUTTON -> e == TriggerEvent.VOLUME_UP || e == TriggerEvent.VOLUME_DOWN || e == TriggerEvent.POWER
     TriggerSource.VOLUME_ANY -> e == TriggerEvent.VOLUME_UP || e == TriggerEvent.VOLUME_DOWN
     TriggerSource.VOLUME_UP -> e == TriggerEvent.VOLUME_UP
     TriggerSource.VOLUME_DOWN -> e == TriggerEvent.VOLUME_DOWN
     TriggerSource.POWER -> e == TriggerEvent.POWER
     TriggerSource.SHAKE -> e == TriggerEvent.SHAKE
+    TriggerSource.BACK_TAP -> e == TriggerEvent.BACK_TAP
+    TriggerSource.TWIST -> e == TriggerEvent.TWIST
+    TriggerSource.FLIP_DOWN -> e == TriggerEvent.FLIP_DOWN
+    TriggerSource.FLIP_UP -> e == TriggerEvent.FLIP_UP
+    TriggerSource.WAVE -> e == TriggerEvent.WAVE
     TriggerSource.OFF -> false
 }
 
-/** A gesture such as "power × 3". */
+/** A gesture such as "power × 4". */
 data class TriggerGesture(val source: TriggerSource, val presses: Int) {
-    fun describe(): String = when (source) {
-        TriggerSource.OFF -> "off"
-        TriggerSource.SHAKE -> "shake $presses×"
-        else -> "press ${source.short} $presses×"
+    fun describe(): String {
+        val n = if (presses > 1) " $presses×" else ""
+        return when (source) {
+            TriggerSource.OFF -> "off"
+            TriggerSource.ANY_BUTTON -> "press volume or power$n"
+            TriggerSource.VOLUME_ANY -> "press volume$n"
+            TriggerSource.VOLUME_UP -> "press volume up$n"
+            TriggerSource.VOLUME_DOWN -> "press volume down$n"
+            TriggerSource.POWER -> "press power$n"
+            TriggerSource.SHAKE -> "shake$n"
+            TriggerSource.BACK_TAP -> "tap the back$n"
+            TriggerSource.TWIST -> "twist$n"
+            TriggerSource.FLIP_DOWN -> "place face down" + if (presses > 1) " $presses times" else ""
+            TriggerSource.FLIP_UP -> "turn face up" + if (presses > 1) " $presses times" else ""
+            TriggerSource.WAVE -> "wave over the screen$n"
+        }
     }
 }
 
@@ -58,10 +84,11 @@ enum class TriggerWhen(val label: String) {
     SCREEN_ON("Only when the screen is on"),
 }
 
-enum class ShakeSensitivity(val label: String, val thresholdG: Float) {
-    LOW("Low (hard shake)", 3.2f),
-    MEDIUM("Medium", 2.6f),
-    HIGH("High (light shake)", 2.0f),
+/** Sensitivity for shake, back tap and twist. */
+enum class ShakeSensitivity(val label: String, val shakeG: Float, val tapMs2: Float, val twistRadS: Float) {
+    LOW("Low (firm)", 3.2f, 5.0f, 7.0f),
+    MEDIUM("Medium", 2.6f, 3.5f, 5.5f),
+    HIGH("High (light)", 2.0f, 2.5f, 4.0f),
 }
 
 enum class RecordingQuality(val label: String, val detail: String, val channels: Int, val rate: Int, val bitrate: Int) {
@@ -83,7 +110,6 @@ enum class MicSource(val label: String, val detail: String) {
  */
 object AppSettings {
     private const val FILE = "settings"
-    const val MIN_PRESSES = 2
     const val MAX_PRESSES = 6
     val WINDOW_CHOICES = listOf(2000L, 3000L, 4000L, 5000L, 6000L)
     val STOP_GUARD_CHOICES = listOf(0L, 3_000L, 10_000L, 30_000L, 60_000L)
@@ -108,6 +134,7 @@ object AppSettings {
     private val _vibrateFeedback = MutableStateFlow(true)
     private val _pressTicks = MutableStateFlow(false)
     private val _shakeSensitivity = MutableStateFlow(ShakeSensitivity.MEDIUM)
+    private val _motionScreenOff = MutableStateFlow(false)
 
     private val _quality = MutableStateFlow(RecordingQuality.HIGH)
     private val _mic = MutableStateFlow(MicSource.AUTO)
@@ -135,6 +162,8 @@ object AppSettings {
     /** Tiny tick on each counted press. */
     val pressTicks: StateFlow<Boolean> = _pressTicks
     val shakeSensitivity: StateFlow<ShakeSensitivity> = _shakeSensitivity
+    /** Keep motion gestures working with the screen off (holds the CPU awake: more battery). */
+    val motionScreenOff: StateFlow<Boolean> = _motionScreenOff
 
     val quality: StateFlow<RecordingQuality> = _quality
     val mic: StateFlow<MicSource> = _mic
@@ -142,12 +171,18 @@ object AppSettings {
 
     fun effectiveStop(): TriggerGesture = if (_stopSameAsStart.value) _startGesture.value else _stopGesture.value
 
-    fun needsShake(): Boolean = _startGesture.value.source == TriggerSource.SHAKE ||
-        effectiveStop().source == TriggerSource.SHAKE
+    private fun anySource(test: (TriggerSource) -> Boolean) =
+        test(_startGesture.value.source) || test(effectiveStop().source)
 
-    fun needsVolume(): Boolean = _startGesture.value.source.usesVolume || effectiveStop().source.usesVolume
+    fun needsAccelerometer(): Boolean = anySource { it.usesAccelerometer }
+    fun needsGyroscope(): Boolean = anySource { it.usesGyroscope }
+    fun needsProximity(): Boolean = anySource { it.usesProximity }
+    fun needsMotion(): Boolean = anySource { it.isMotion }
+    fun needs(source: TriggerSource): Boolean = anySource { it == source }
 
-    fun needsPower(): Boolean = _startGesture.value.source.usesPower || effectiveStop().source.usesPower
+    fun needsVolume(): Boolean = anySource { it.usesVolume }
+
+    fun needsPower(): Boolean = anySource { it.usesPower }
 
     @Synchronized
     fun init(context: Context) {
@@ -161,13 +196,13 @@ object AppSettings {
 
         // v3 had a separate "shake" switch; carry it over as a shake start gesture.
         val legacyShake = prefs.getBoolean("shake", false)
+        val startSrc = enumOr(prefs.getString("start_src", null), if (legacyShake) TriggerSource.SHAKE else TriggerSource.ANY_BUTTON)
         _startGesture.value = TriggerGesture(
-            enumOr(prefs.getString("start_src", null), if (legacyShake) TriggerSource.SHAKE else TriggerSource.ANY_BUTTON),
-            prefs.getInt("start_n", if (legacyShake) 2 else 3).coerceIn(MIN_PRESSES, MAX_PRESSES),
+            startSrc, prefs.getInt("start_n", startSrc.defaultPresses).coerceIn(startSrc.minPresses, MAX_PRESSES),
         )
+        val stopSrc = enumOr(prefs.getString("stop_src", null), TriggerSource.ANY_BUTTON)
         _stopGesture.value = TriggerGesture(
-            enumOr(prefs.getString("stop_src", null), TriggerSource.ANY_BUTTON),
-            prefs.getInt("stop_n", 3).coerceIn(MIN_PRESSES, MAX_PRESSES),
+            stopSrc, prefs.getInt("stop_n", stopSrc.defaultPresses).coerceIn(stopSrc.minPresses, MAX_PRESSES),
         )
         _stopSameAsStart.value = prefs.getBoolean("stop_same", true)
         _pressWindowMs.value = prefs.getLong("window_ms", 4000L)
@@ -177,6 +212,7 @@ object AppSettings {
         _vibrateFeedback.value = prefs.getBoolean("vibrate", true)
         _pressTicks.value = prefs.getBoolean("press_ticks", false)
         _shakeSensitivity.value = enumOr(prefs.getString("shake_sens", null), ShakeSensitivity.MEDIUM)
+        _motionScreenOff.value = prefs.getBoolean("motion_screen_off", false)
 
         _quality.value = enumOr(prefs.getString("quality", null), RecordingQuality.HIGH)
         _mic.value = enumOr(prefs.getString("mic", null), MicSource.AUTO)
@@ -205,6 +241,7 @@ object AppSettings {
     fun setVibrateFeedback(v: Boolean) { _vibrateFeedback.value = v; put { putBoolean("vibrate", v) } }
     fun setPressTicks(v: Boolean) { _pressTicks.value = v; put { putBoolean("press_ticks", v) } }
     fun setShakeSensitivity(v: ShakeSensitivity) { _shakeSensitivity.value = v; put { putString("shake_sens", v.name) } }
+    fun setMotionScreenOff(v: Boolean) { _motionScreenOff.value = v; put { putBoolean("motion_screen_off", v) } }
 
     fun setQuality(v: RecordingQuality) { _quality.value = v; put { putString("quality", v.name) } }
     fun setMic(v: MicSource) { _mic.value = v; put { putString("mic", v.name) } }
@@ -222,6 +259,7 @@ object AppSettings {
         setVibrateFeedback(true)
         setPressTicks(false)
         setShakeSensitivity(ShakeSensitivity.MEDIUM)
+        setMotionScreenOff(false)
     }
 
     private inline fun put(block: SharedPreferences.Editor.() -> SharedPreferences.Editor) {
