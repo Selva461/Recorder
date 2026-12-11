@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Power Recorder</string>
+    <string name="accessibility_label">Power Recorder button detection</string>
+    <string name="accessibility_description">Lets Power Recorder see presses of the physical volume buttons, so only real button presses start or stop a recording, never volume changes made inside other apps (for example swiping in a video player). It does not read your screen, and button presses still change the volume normally.</string>
 </resources>

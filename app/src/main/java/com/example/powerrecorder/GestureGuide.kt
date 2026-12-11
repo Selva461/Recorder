@@ -56,7 +56,7 @@ import kotlinx.coroutines.delay
 /** One short line shown under each option in the gesture list. */
 fun TriggerSource.oneLine(): String = when (this) {
     TriggerSource.VOLUME_ALTERNATE -> "Recommended: up, down, up, down. Normal volume changes never match"
-    TriggerSource.VOLUME_BOTH -> "Squeeze both volume buttons at once (needs the Buttons add-on)"
+    TriggerSource.VOLUME_BOTH -> "Squeeze both volume buttons at once (needs accurate detection)"
     TriggerSource.ANY_BUTTON -> "Press volume or power quickly, several times"
     TriggerSource.VOLUME_ANY -> "Press either volume button quickly, several times"
     TriggerSource.VOLUME_UP -> "Only volume up counts; lowering volume never triggers"
@@ -117,7 +117,7 @@ private fun guideFor(g: TriggerGesture, windowMs: Long, motionScreenOff: Boolean
                 within,
             ),
             listOf(
-                "Needs accurate detection (the optional Buttons add-on). Without it, this gesture can't be seen.",
+                "Needs accurate detection (Accessibility). Without it, this gesture can't be seen.",
                 "Don't hold both buttons for 3 seconds: on many phones that turns on an accessibility shortcut.",
             ),
             "Works with the screen on in any app once accurate detection is on.",

@@ -179,17 +179,8 @@ class PowerButtonService : Service() {
         audioManager = getSystemService(AudioManager::class.java)
         displayManager = getSystemService(DisplayManager::class.java)
         AppSettings.init(this)
-        // Real volume-button presses from the optional Buttons add-on (signature-protected).
-        val keyFilter = IntentFilter(KeyDetection.ACTION)
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(keyReceiver, keyFilter, KeyDetection.PERMISSION, handler, Context.RECEIVER_EXPORTED)
-        } else {
-            registerReceiver(keyReceiver, keyFilter, KeyDetection.PERMISSION, handler)
-        }
-        KeyDetection.refresh(this)
-        contentResolver.registerContentObserver(
-            Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES), false, accessibilityObserver
-        )
+        // Real volume-button presses, when the accessibility service is turned on.
+        ButtonAccessibilityService.onVolumeKey = { onVolumeKey(it) }
         // Detectors are registered in onStartCommand via updateListeners().
     }
 
@@ -211,8 +202,7 @@ class PowerButtonService : Service() {
     }
 
     override fun onDestroy() {
-        runCatching { unregisterReceiver(keyReceiver) }
-        runCatching { contentResolver.unregisterContentObserver(accessibilityObserver) }
+        ButtonAccessibilityService.onVolumeKey = null
         if (RecorderState.recording.value) stopRecording()
         if (volumeRegistered) runCatching { contentResolver.unregisterContentObserver(volumeObserver) }
         motion?.release()
@@ -243,21 +233,7 @@ class PowerButtonService : Service() {
     private var sliderUntil = 0L
     private var lastRawChangeAt = 0L
 
-    private val keyReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            val event = intent.getStringExtra(KeyDetection.EXTRA_EVENT)
-                ?.let { runCatching { TriggerEvent.valueOf(it) }.getOrNull() } ?: return
-            if (event == TriggerEvent.VOLUME_UP || event == TriggerEvent.VOLUME_DOWN || event == TriggerEvent.VOLUME_BOTH) {
-                onVolumeKey(event)
-            }
-        }
-    }
-
-    private val accessibilityObserver = object : ContentObserver(handler) {
-        override fun onChange(selfChange: Boolean) = KeyDetection.refresh(this@PowerButtonService)
-    }
-
-    /** A physical volume button press, from the Buttons add-on. */
+    /** A physical volume button press, from [ButtonAccessibilityService]. */
     private fun onVolumeKey(event: TriggerEvent) {
         if (!AppSettings.needsVolume()) return
         lastKeyAt = SystemClock.elapsedRealtime()
@@ -277,7 +253,7 @@ class PowerButtonService : Service() {
         if (changed < 0) return
 
         val t = SystemClock.elapsedRealtime()
-        if (KeyDetection.connected.value) {
+        if (ButtonAccessibilityService.connected.value) {
             // Real presses come from the accessibility service. A volume change is only used as a
             // fallback while the screen is off (where key events may not arrive), and never right
             // after a key press (that change was caused by the key itself).

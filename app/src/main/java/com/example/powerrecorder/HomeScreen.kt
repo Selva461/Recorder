@@ -171,11 +171,8 @@ fun HomeScreen(
     val stopGestureSetting by AppSettings.stopGesture.collectAsState()
     val stopSame by AppSettings.stopSameAsStart.collectAsState()
     val stopGesture = if (stopSame) startGesture else stopGestureSetting
-    val accurateVolume by KeyDetection.connected.collectAsState()
-    // The alternating pattern can't be matched by normal volume use, so only nag for the others.
-    val usesVolume = listOf(startGesture.source, stopGesture.source).any {
-        it.usesVolume && it != TriggerSource.VOLUME_ALTERNATE
-    }
+    val accurateVolume by ButtonAccessibilityService.connected.collectAsState()
+    val usesVolume = startGesture.source.usesVolume || stopGesture.source.usesVolume
 
     var micOk by remember { mutableStateOf(hasPerm(ctx, Manifest.permission.RECORD_AUDIO)) }
     var batteryOk by remember { mutableStateOf(batteryUnrestricted(ctx)) }
@@ -335,8 +332,8 @@ fun HomeScreen(
                 }
                 if (running && usesVolume && !accurateVolume) item(key = "volume-accuracy") {
                     NoticeCard(Icons.AutoMirrored.Rounded.VolumeUp, "Make volume buttons accurate",
-                        "Volume sliders and in-app volume changes are filtered, but not perfectly. Add the " +
-                            "optional Buttons add-on so only real button presses count.",
+                        "Without this, volume changes inside apps (like a video player's swipe) are ignored only " +
+                            "while media plays. Turn on accurate detection so only real button presses count.",
                         "Fix") { onOpenSettings() }
                 }
                 if (!batteryOk) item(key = "battery") {
