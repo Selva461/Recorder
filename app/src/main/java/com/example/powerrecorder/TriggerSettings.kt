@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -94,6 +96,8 @@ fun TriggerSettings(onChanged: () -> Unit) {
         }
 
         Summary(start, effectiveStop)
+
+        if (usesVolume) VolumeDetectionCard()
 
         if (start.source.usesVolume && start.presses <= 3 && start.source != TriggerSource.VOLUME_UP &&
             start.source != TriggerSource.VOLUME_DOWN
@@ -398,3 +402,96 @@ private fun SettingSwitch(title: String, body: String, checked: Boolean, onChang
         Switch(checked = checked, onCheckedChange = onChange)
     }
 }
+
+/** Status of volume-button detection, with setup for accurate (accessibility) mode. */
+@Composable
+fun VolumeDetectionCard() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val accurate by ButtonAccessibilityService.connected.collectAsState()
+    var showSetup by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (accurate) SuccessGreen.copy(alpha = 0.12f) else MaterialTheme.colorScheme.tertiaryContainer,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    if (accurate) Icons.Rounded.CheckCircle else Icons.Rounded.Info, null,
+                    tint = if (accurate) SuccessGreen else WarningAmber,
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    if (accurate) "Volume buttons: accurate" else "Volume buttons: basic detection",
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (accurate) "Only real presses of the physical buttons count. Volume changes made inside apps " +
+                    "(like swiping in a video player) are ignored."
+                else "The app can only see the volume level change, so a video player's volume swipe could look " +
+                    "like a button press. To stay safe, volume changes are ignored while a video or music plays " +
+                    "with the screen on. Turn on accurate detection to fix this properly.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (!accurate) {
+                Spacer(Modifier.height(10.dp))
+                androidx.compose.material3.Button(onClick = { showSetup = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Turn on accurate detection")
+                }
+            }
+        }
+    }
+
+    if (showSetup) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showSetup = false },
+            title = { Text("Make only real button presses count") },
+            text = {
+                Column(
+                    Modifier.verticalScrollCompat(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("Android only lets apps see the physical volume buttons through Accessibility. " +
+                        "Power Recorder uses it just to notice volume-button presses. It can't read your screen, " +
+                        "and the buttons keep changing the volume as usual.")
+                    Text("1.  Tap Open Accessibility settings below.")
+                    Text("2.  Find \"Power Recorder button detection\". It's often under Downloaded apps or Installed apps.")
+                    Text("3.  Turn it on and tap Allow. Android shows a general warning for all accessibility features.")
+                    Text("4.  Come back here; this card turns green.")
+                    Text(
+                        "Greyed out or \"Restricted setting\"? (Android 13+ for apps installed from a file.) " +
+                            "Tap App info below → ⋮ (top right) → Allow restricted settings, then try again.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showSetup = false
+                    runCatching {
+                        ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                }) { Text("Open Accessibility settings") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    runCatching {
+                        ctx.startActivity(
+                            android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                .setData(android.net.Uri.parse("package:${ctx.packageName}"))
+                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }) { Text("App info") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun Modifier.verticalScrollCompat(): Modifier =
+    this.then(Modifier.verticalScroll(rememberScrollState()))

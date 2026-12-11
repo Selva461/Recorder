@@ -178,6 +178,8 @@ class PowerButtonService : Service() {
         audioManager = getSystemService(AudioManager::class.java)
         displayManager = getSystemService(DisplayManager::class.java)
         AppSettings.init(this)
+        // Real volume-button presses, when the accessibility service is turned on.
+        ButtonAccessibilityService.onVolumeKey = { onVolumeKey(it) }
         // Detectors are registered in onStartCommand via updateListeners().
     }
 
@@ -199,6 +201,7 @@ class PowerButtonService : Service() {
     }
 
     override fun onDestroy() {
+        ButtonAccessibilityService.onVolumeKey = null
         if (RecorderState.recording.value) stopRecording()
         if (volumeRegistered) runCatching { contentResolver.unregisterContentObserver(volumeObserver) }
         motion?.release()
@@ -220,6 +223,17 @@ class PowerButtonService : Service() {
             try { audioManager.getStreamVolume(watchedStreams[i]) } catch (_: Exception) { -1 }
         }
 
+    private var lastKeyAt = 0L
+
+    /** A physical volume button press, from [ButtonAccessibilityService]. */
+    private fun onVolumeKey(event: TriggerEvent) {
+        if (!AppSettings.needsVolume()) return
+        lastKeyAt = SystemClock.elapsedRealtime()
+        // The key arrives before the volume changes, so this is the "before" volume.
+        if (pressTimes.isEmpty()) volumeBaseline = snapshotVolumes()
+        onEvent(event)
+    }
+
     private fun checkVolumeChange() {
         val previous = lastVolumes
         val now = snapshotVolumes()
@@ -230,8 +244,19 @@ class PowerButtonService : Service() {
         lastVolumes = now
         if (changed < 0) return
 
-        // Debounce: the observer can fire twice for one press.
         val t = SystemClock.elapsedRealtime()
+        if (ButtonAccessibilityService.connected.value) {
+            // Real presses come from the accessibility service. A volume change is only used as a
+            // fallback while the screen is off (where key events may not arrive), and never right
+            // after a key press (that change was caused by the key itself).
+            if (isScreenOn() || t - lastKeyAt < 600) return
+        } else if (isScreenOn() && audioManager.isMusicActive) {
+            // Without accurate detection, ignore changes while media plays with the screen on:
+            // that's when apps change the volume themselves (e.g. swiping in a video player).
+            return
+        }
+
+        // Debounce: the observer can fire twice for one press.
         if (t - lastChangeAt < 150) return
         lastChangeAt = t
 
@@ -310,7 +335,7 @@ class PowerButtonService : Service() {
             resetSequence()
             if ((event == TriggerEvent.VOLUME_UP || event == TriggerEvent.VOLUME_DOWN) && base != null &&
                 AppSettings.restoreVolume.value
-            ) restoreVolumes(base)
+            ) scheduleRestore(base)
             ignoreUntil = now + 800
             RecorderState.practiceSuccess.value++
             vibrate(longArrayOf(0, 60, 80, 60))
@@ -327,10 +352,18 @@ class PowerButtonService : Service() {
         if (!allowed) return true
         if ((event == TriggerEvent.VOLUME_UP || event == TriggerEvent.VOLUME_DOWN) && baseline != null &&
             AppSettings.restoreVolume.value
-        ) restoreVolumes(baseline)
+        ) scheduleRestore(baseline)
         ignoreUntil = now + AFTER_TOGGLE_COOLDOWN_MS
         toggleRecording()
         return false // volume already restored; no nudge needed
+    }
+
+    /**
+     * Restores the volume shortly after the gesture: with key detection, the last press's own
+     * volume change is applied just after we see the key, so restoring at once would be undone.
+     */
+    private fun scheduleRestore(values: IntArray) {
+        handler.postDelayed({ restoreVolumes(values) }, 350)
     }
 
     private fun restoreVolumes(values: IntArray) {

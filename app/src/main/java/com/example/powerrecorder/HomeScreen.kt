@@ -39,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.Call
@@ -170,6 +171,8 @@ fun HomeScreen(
     val stopGestureSetting by AppSettings.stopGesture.collectAsState()
     val stopSame by AppSettings.stopSameAsStart.collectAsState()
     val stopGesture = if (stopSame) startGesture else stopGestureSetting
+    val accurateVolume by ButtonAccessibilityService.connected.collectAsState()
+    val usesVolume = startGesture.source.usesVolume || stopGesture.source.usesVolume
 
     var micOk by remember { mutableStateOf(hasPerm(ctx, Manifest.permission.RECORD_AUDIO)) }
     var batteryOk by remember { mutableStateOf(batteryUnrestricted(ctx)) }
@@ -326,6 +329,12 @@ fun HomeScreen(
                         "Allow microphone access so the app can record.", "Allow") {
                         permLauncher.launch(neededPerms())
                     }
+                }
+                if (running && usesVolume && !accurateVolume) item(key = "volume-accuracy") {
+                    NoticeCard(Icons.AutoMirrored.Rounded.VolumeUp, "Make volume buttons accurate",
+                        "Without this, volume changes inside apps (like a video player's swipe) are ignored only " +
+                            "while media plays. Turn on accurate detection so only real button presses count.",
+                        "Fix") { onOpenSettings() }
                 }
                 if (!batteryOk) item(key = "battery") {
                     NoticeCard(Icons.Rounded.BatteryAlert, "Keep running in background",
