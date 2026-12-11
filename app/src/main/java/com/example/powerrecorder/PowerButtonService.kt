@@ -151,6 +151,7 @@ class PowerButtonService : Service() {
     private fun resetSequence() {
         pressTimes.clear()
         volumeBaseline = null
+        lastSequenceEvent = null
         RecorderState.pressCount.value = 0
     }
 
@@ -224,13 +225,20 @@ class PowerButtonService : Service() {
         }
 
     private var lastKeyAt = 0L
+    /** Volume just before the event being handled; becomes the baseline if a gesture starts. */
+    private var preEventVolumes: IntArray? = null
+    /** Last event counted in the current gesture (for the alternating volume pattern). */
+    private var lastSequenceEvent: TriggerEvent? = null
+    /** Volume changes are ignored until then: the user is dragging a volume slider. */
+    private var sliderUntil = 0L
+    private var lastRawChangeAt = 0L
 
     /** A physical volume button press, from [ButtonAccessibilityService]. */
     private fun onVolumeKey(event: TriggerEvent) {
         if (!AppSettings.needsVolume()) return
         lastKeyAt = SystemClock.elapsedRealtime()
         // The key arrives before the volume changes, so this is the "before" volume.
-        if (pressTimes.isEmpty()) volumeBaseline = snapshotVolumes()
+        preEventVolumes = snapshotVolumes()
         onEvent(event)
     }
 
@@ -256,14 +264,26 @@ class PowerButtonService : Service() {
             return
         }
 
+        // A volume slider (system panel or an app) moves several steps at once or in quick
+        // succession; real button presses are single steps at human speed. Ignore slides.
+        val steps = kotlin.math.abs(now[changed] - previous.getOrElse(changed) { now[changed] })
+        val sinceLast = t - lastRawChangeAt
+        lastRawChangeAt = t
+        if (steps > 1 || sinceLast < 90) {
+            sliderUntil = t + 1200
+            resetSequence()
+            return
+        }
+        if (t < sliderUntil) return
+
         // Debounce: the observer can fire twice for one press.
         if (t - lastChangeAt < 150) return
         lastChangeAt = t
 
         val up = now[changed] > previous.getOrElse(changed) { now[changed] }
         val event = if (up) TriggerEvent.VOLUME_UP else TriggerEvent.VOLUME_DOWN
-        // Remember the volume from before the first press, to restore it if a gesture completes.
-        if (pressTimes.isEmpty() && previous.size == now.size) volumeBaseline = previous.copyOf()
+        // Remember the volume from before this press, to restore it if a gesture completes.
+        preEventVolumes = if (previous.size == now.size) previous.copyOf() else null
 
         if (onEvent(event)) {
             // This press counted toward a gesture: keep the next press detectable at max/min.
@@ -316,11 +336,20 @@ class PowerButtonService : Service() {
 
         val window = AppSettings.pressWindowMs.value
         while (pressTimes.isNotEmpty() && now - pressTimes.first() > window) pressTimes.removeFirst()
+        if (pressTimes.isEmpty()) lastSequenceEvent = null
+        // Alternating pattern: the same direction twice means the user is just changing the
+        // volume, so start over from this press.
+        if (gesture.source == TriggerSource.VOLUME_ALTERNATE && event == lastSequenceEvent) {
+            pressTimes.clear()
+        }
         if (pressTimes.isEmpty()) {
             // Screen state when the gesture began (a power press has already flipped it).
             sequenceScreenWasOn = if (event == TriggerEvent.POWER) !isScreenOn() else isScreenOn()
+            volumeBaseline = preEventVolumes
         }
+        preEventVolumes = null
         pressTimes.addLast(now)
+        lastSequenceEvent = event
         handler.removeCallbacks(resetPresses)
 
         if (pressTimes.size < gesture.presses) {

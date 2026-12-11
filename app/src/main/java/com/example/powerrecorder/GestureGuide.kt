@@ -55,6 +55,8 @@ import kotlinx.coroutines.delay
 
 /** One short line shown under each option in the gesture list. */
 fun TriggerSource.oneLine(): String = when (this) {
+    TriggerSource.VOLUME_ALTERNATE -> "Recommended: up, down, up, down. Normal volume changes never match"
+    TriggerSource.VOLUME_BOTH -> "Squeeze both volume buttons at once (needs accurate detection)"
     TriggerSource.ANY_BUTTON -> "Press volume or power quickly, several times"
     TriggerSource.VOLUME_ANY -> "Press either volume button quickly, several times"
     TriggerSource.VOLUME_UP -> "Only volume up counts; lowering volume never triggers"
@@ -70,7 +72,8 @@ fun TriggerSource.oneLine(): String = when (this) {
 }
 
 fun TriggerSource.icon(): ImageVector = when (this) {
-    TriggerSource.ANY_BUTTON, TriggerSource.VOLUME_ANY, TriggerSource.VOLUME_UP -> Icons.AutoMirrored.Rounded.VolumeUp
+    TriggerSource.ANY_BUTTON, TriggerSource.VOLUME_ANY, TriggerSource.VOLUME_UP,
+    TriggerSource.VOLUME_ALTERNATE, TriggerSource.VOLUME_BOTH -> Icons.AutoMirrored.Rounded.VolumeUp
     TriggerSource.VOLUME_DOWN -> Icons.AutoMirrored.Rounded.VolumeDown
     TriggerSource.POWER -> Icons.Rounded.PowerSettingsNew
     TriggerSource.SHAKE -> Icons.Rounded.Vibration
@@ -93,6 +96,32 @@ private fun guideFor(g: TriggerGesture, windowMs: Long, motionScreenOff: Boolean
     val motion = if (motionScreenOff) "Works with the screen on or off (screen-off motion is turned on)."
     else "Works while the screen is on. To use it with the screen off, turn on \"Motion gestures with the screen off\"."
     return when (g.source) {
+        TriggerSource.VOLUME_ALTERNATE -> Guide(
+            listOf(
+                "Press volume UP, then DOWN, then UP, and so on, switching every press.",
+                "Do $n presses in total, for example " + List(n) { if (it % 2 == 0) "up" else "down" }.joinToString(", ") + ".",
+                "You can start with either button.",
+                within,
+            ),
+            listOf(
+                "Pressing the same button twice in a row starts the count again. That's why normal volume " +
+                    "changes and dragging the volume slider never trigger this.",
+                "Your volume ends up roughly where it started; with \"Restore volume afterwards\" on, it's put back exactly.",
+            ),
+            "Works with the screen on in any app. With the screen off, it works on most phones while audio is playing.",
+        )
+        TriggerSource.VOLUME_BOTH -> Guide(
+            listOf(
+                "Press volume up and volume down at the same time, like a quick squeeze, then let go.",
+                if (n > 1) "Do it $n times." else "Once is enough.",
+                within,
+            ),
+            listOf(
+                "Needs accurate detection (Accessibility). Without it, this gesture can't be seen.",
+                "Don't hold both buttons for 3 seconds: on many phones that turns on an accessibility shortcut.",
+            ),
+            "Works with the screen on in any app once accurate detection is on.",
+        )
         TriggerSource.ANY_BUTTON -> Guide(
             listOf("Press the volume or power button $times quickly.", "You can mix them, for example volume, volume, power.", within),
             listOf("Each power press turns the screen on or off. That's normal.",

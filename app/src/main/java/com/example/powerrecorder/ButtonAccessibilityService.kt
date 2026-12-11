@@ -41,11 +41,28 @@ class ButtonAccessibilityService : AccessibilityService() {
         _connected.value = true
     }
 
+    // Chord detection: both volume buttons held down at the same time.
+    private var upHeld = false
+    private var downHeld = false
+    private var chordReported = false
+
     override fun onKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_VOLUME_UP -> onVolumeKey?.invoke(TriggerEvent.VOLUME_UP)
-                KeyEvent.KEYCODE_VOLUME_DOWN -> onVolumeKey?.invoke(TriggerEvent.VOLUME_DOWN)
+        val isUp = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP
+        val isDown = event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+        if (!isUp && !isDown) return false
+
+        when (event.action) {
+            KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) {
+                if (isUp) upHeld = true else downHeld = true
+                onVolumeKey?.invoke(if (isUp) TriggerEvent.VOLUME_UP else TriggerEvent.VOLUME_DOWN)
+                if (upHeld && downHeld && !chordReported) {
+                    chordReported = true
+                    onVolumeKey?.invoke(TriggerEvent.VOLUME_BOTH)
+                }
+            }
+            KeyEvent.ACTION_UP -> {
+                if (isUp) upHeld = false else downHeld = false
+                if (!upHeld && !downHeld) chordReported = false
             }
         }
         return false // never swallow the key: volume keeps working as usual

@@ -58,6 +58,7 @@ fun TriggerSettings(onChanged: () -> Unit) {
     val ticks by AppSettings.pressTicks.collectAsState()
     val sensitivity by AppSettings.shakeSensitivity.collectAsState()
     val motionScreenOff by AppSettings.motionScreenOff.collectAsState()
+    val accurateKeys by ButtonAccessibilityService.connected.collectAsState()
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val sensorManager = remember { ctx.getSystemService(android.hardware.SensorManager::class.java) }
     fun hasSensor(type: Int) = sensorManager?.getDefaultSensor(type) != null
@@ -99,11 +100,14 @@ fun TriggerSettings(onChanged: () -> Unit) {
 
         if (usesVolume) VolumeDetectionCard()
 
-        if (start.source.usesVolume && start.presses <= 3 && start.source != TriggerSource.VOLUME_UP &&
-            start.source != TriggerSource.VOLUME_DOWN
-        ) {
-            Hint("Starting by accident when you change the volume? Pick \"Volume up only\", " +
-                "\"Volume down only\", the power button, or raise the number of presses to 4 or more.")
+        val oneWayVolume = setOf(TriggerSource.ANY_BUTTON, TriggerSource.VOLUME_ANY, TriggerSource.VOLUME_UP, TriggerSource.VOLUME_DOWN)
+        if (sources.any { it in oneWayVolume }) {
+            Hint("Normal volume changes (pressing several times or sliding the volume bar) can match this " +
+                "gesture. To prevent that, pick \"Volume up and down, alternating\": changing the volume " +
+                "always goes one way, so it never matches.")
+        }
+        if (TriggerSource.VOLUME_BOTH in sources && !accurateKeys) {
+            Hint("\"Both volume buttons together\" only works with accurate detection turned on (see below).")
         }
         if (TriggerSource.FLIP_DOWN in sources) {
             Hint("Placing the phone face down for any reason (for example on a table) will trigger this. " +

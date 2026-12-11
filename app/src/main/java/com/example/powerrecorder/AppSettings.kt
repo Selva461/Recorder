@@ -17,6 +17,8 @@ enum class SortOrder(val label: String) {
 
 /** What the user presses (or does) to start or stop recording. */
 enum class TriggerSource(val label: String, val noun: String, val minPresses: Int, val defaultPresses: Int) {
+    VOLUME_ALTERNATE("Volume up and down, alternating", "presses", 3, 4),
+    VOLUME_BOTH("Both volume buttons together", "times", 1, 2),
     ANY_BUTTON("Volume or power button", "presses", 2, 3),
     VOLUME_ANY("Volume button (up or down)", "presses", 2, 3),
     VOLUME_UP("Volume up only", "presses", 2, 3),
@@ -30,7 +32,10 @@ enum class TriggerSource(val label: String, val noun: String, val minPresses: In
     WAVE("Wave a hand over the screen", "waves", 1, 2),
     OFF("Off (app, notification or tile only)", "", 1, 1);
 
-    val usesVolume get() = this == ANY_BUTTON || this == VOLUME_ANY || this == VOLUME_UP || this == VOLUME_DOWN
+    val usesVolume get() = this == ANY_BUTTON || this == VOLUME_ANY || this == VOLUME_UP || this == VOLUME_DOWN ||
+        this == VOLUME_ALTERNATE || this == VOLUME_BOTH
+    /** Only works with the accessibility service (real key presses). */
+    val needsKeyDetection get() = this == VOLUME_BOTH
     val usesPower get() = this == ANY_BUTTON || this == POWER
     val usesAccelerometer get() = this == SHAKE || this == BACK_TAP || this == FLIP_DOWN || this == FLIP_UP
     val usesGyroscope get() = this == TWIST
@@ -39,11 +44,14 @@ enum class TriggerSource(val label: String, val noun: String, val minPresses: In
 }
 
 /** Something the trigger service detected. */
-enum class TriggerEvent { VOLUME_UP, VOLUME_DOWN, POWER, SHAKE, BACK_TAP, TWIST, FLIP_DOWN, FLIP_UP, WAVE }
+enum class TriggerEvent { VOLUME_UP, VOLUME_DOWN, VOLUME_BOTH, POWER, SHAKE, BACK_TAP, TWIST, FLIP_DOWN, FLIP_UP, WAVE }
 
 fun TriggerSource.matches(e: TriggerEvent): Boolean = when (this) {
     TriggerSource.ANY_BUTTON -> e == TriggerEvent.VOLUME_UP || e == TriggerEvent.VOLUME_DOWN || e == TriggerEvent.POWER
     TriggerSource.VOLUME_ANY -> e == TriggerEvent.VOLUME_UP || e == TriggerEvent.VOLUME_DOWN
+    // Alternation (up, down, up, …) is enforced by the trigger service.
+    TriggerSource.VOLUME_ALTERNATE -> e == TriggerEvent.VOLUME_UP || e == TriggerEvent.VOLUME_DOWN
+    TriggerSource.VOLUME_BOTH -> e == TriggerEvent.VOLUME_BOTH
     TriggerSource.VOLUME_UP -> e == TriggerEvent.VOLUME_UP
     TriggerSource.VOLUME_DOWN -> e == TriggerEvent.VOLUME_DOWN
     TriggerSource.POWER -> e == TriggerEvent.POWER
@@ -62,6 +70,8 @@ data class TriggerGesture(val source: TriggerSource, val presses: Int) {
         val n = if (presses > 1) " $presses×" else ""
         return when (source) {
             TriggerSource.OFF -> "off"
+            TriggerSource.VOLUME_ALTERNATE -> "press volume up, down, up… ($presses presses)"
+            TriggerSource.VOLUME_BOTH -> "press both volume buttons together" + if (presses > 1) " $presses times" else ""
             TriggerSource.ANY_BUTTON -> "press volume or power$n"
             TriggerSource.VOLUME_ANY -> "press volume$n"
             TriggerSource.VOLUME_UP -> "press volume up$n"
@@ -124,8 +134,8 @@ object AppSettings {
     private val _sort = MutableStateFlow(SortOrder.NEWEST)
     private val _playbackSpeed = MutableStateFlow(1f)
 
-    private val _startGesture = MutableStateFlow(TriggerGesture(TriggerSource.ANY_BUTTON, 3))
-    private val _stopGesture = MutableStateFlow(TriggerGesture(TriggerSource.ANY_BUTTON, 3))
+    private val _startGesture = MutableStateFlow(TriggerGesture(TriggerSource.VOLUME_ALTERNATE, 4))
+    private val _stopGesture = MutableStateFlow(TriggerGesture(TriggerSource.VOLUME_ALTERNATE, 4))
     private val _stopSameAsStart = MutableStateFlow(true)
     private val _pressWindowMs = MutableStateFlow(4000L)
     private val _stopGuardMs = MutableStateFlow(0L)
@@ -196,11 +206,11 @@ object AppSettings {
 
         // v3 had a separate "shake" switch; carry it over as a shake start gesture.
         val legacyShake = prefs.getBoolean("shake", false)
-        val startSrc = enumOr(prefs.getString("start_src", null), if (legacyShake) TriggerSource.SHAKE else TriggerSource.ANY_BUTTON)
+        val startSrc = enumOr(prefs.getString("start_src", null), if (legacyShake) TriggerSource.SHAKE else TriggerSource.VOLUME_ALTERNATE)
         _startGesture.value = TriggerGesture(
             startSrc, prefs.getInt("start_n", startSrc.defaultPresses).coerceIn(startSrc.minPresses, MAX_PRESSES),
         )
-        val stopSrc = enumOr(prefs.getString("stop_src", null), TriggerSource.ANY_BUTTON)
+        val stopSrc = enumOr(prefs.getString("stop_src", null), TriggerSource.VOLUME_ALTERNATE)
         _stopGesture.value = TriggerGesture(
             stopSrc, prefs.getInt("stop_n", stopSrc.defaultPresses).coerceIn(stopSrc.minPresses, MAX_PRESSES),
         )
@@ -249,8 +259,8 @@ object AppSettings {
 
     /** Restores every trigger option to its default. */
     fun resetTriggers() {
-        setStartGesture(TriggerGesture(TriggerSource.ANY_BUTTON, 3))
-        setStopGesture(TriggerGesture(TriggerSource.ANY_BUTTON, 3))
+        setStartGesture(TriggerGesture(TriggerSource.VOLUME_ALTERNATE, 4))
+        setStopGesture(TriggerGesture(TriggerSource.VOLUME_ALTERNATE, 4))
         setStopSameAsStart(true)
         setPressWindowMs(4000L)
         setStopGuardMs(0L)
