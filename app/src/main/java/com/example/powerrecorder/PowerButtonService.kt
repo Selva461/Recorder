@@ -327,12 +327,25 @@ class PowerButtonService : Service() {
         val now = SystemClock.elapsedRealtime()
         if (now < ignoreUntil) return false
         val recording = RecorderState.recording.value
+        val callRecording = CallRecorderState.recording.value
+        val inCall = isInCall()
         val practice = RecorderState.practiceGesture.value
-        val gesture = practice ?: if (recording) AppSettings.effectiveStop() else AppSettings.startGesture.value
+        // Which recorder this gesture controls, and which gesture to look for:
+        //  1. during a call that is being recorded → call stop
+        //  2. a voice recording is running → voice stop (also works during a call)
+        //  3. during a call → call start
+        //  4. otherwise → voice start
+        val forCall = practice == null && inCall && (callRecording || !recording)
+        val gesture = practice ?: when {
+            forCall && callRecording -> AppSettings.effectiveCallStop()
+            forCall -> AppSettings.callStartGesture.value
+            recording -> AppSettings.effectiveStop()
+            else -> AppSettings.startGesture.value
+        }
         if (!gesture.source.matches(event)) return false
-        if (practice == null && recording &&
-            now - RecorderState.recordingStartedAt.value < AppSettings.stopGuardMs.value
-        ) return false
+        val stopping = if (forCall) callRecording else recording
+        val startedAt = if (forCall) CallRecorderState.recordingStartedAt.value else RecorderState.recordingStartedAt.value
+        if (practice == null && stopping && now - startedAt < AppSettings.stopGuardMs.value) return false
 
         val window = AppSettings.pressWindowMs.value
         while (pressTimes.isNotEmpty() && now - pressTimes.first() > window) pressTimes.removeFirst()
@@ -383,7 +396,7 @@ class PowerButtonService : Service() {
             AppSettings.restoreVolume.value
         ) scheduleRestore(baseline)
         ignoreUntil = now + AFTER_TOGGLE_COOLDOWN_MS
-        toggleRecording()
+        if (forCall) toggleCallRecording() else toggleRecording()
         return false // volume already restored; no nudge needed
     }
 
@@ -404,6 +417,21 @@ class PowerButtonService : Service() {
             }
         }
         lastVolumes = snapshotVolumes()
+    }
+
+    /** True while a phone call is connected. */
+    private fun isInCall(): Boolean =
+        audioManager.mode == AudioManager.MODE_IN_CALL || CallRecorderState.activeCall.value?.isActive == true
+
+    /** Asks the call recorder to start or stop recording the current call (it shows its own notification). */
+    private fun toggleCallRecording() {
+        val intent = Intent(this, CallRecordingService::class.java)
+            .setAction(CallRecordingService.ACTION_TOGGLE_RECORDING)
+        try {
+            if (CallRecorderState.serviceRunning.value) startService(intent) else startForegroundService(intent)
+        } catch (_: Exception) {
+            vibrate(longArrayOf(0, 100, 100, 100, 100, 100)) // 3 buzzes = couldn't start
+        }
     }
 
     private fun toggleRecording() {

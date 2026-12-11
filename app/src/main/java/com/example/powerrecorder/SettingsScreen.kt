@@ -208,6 +208,13 @@ fun SettingsScreen(onBack: () -> Unit, onShowTutorial: () -> Unit) {
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
+                        "Tip: to start or stop recording a call with a gesture instead, set it up in " +
+                            "Start & stop → Call recording (above).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
                         "While a call is recorded, a notification stays visible. Recording laws vary by region " +
                             "and often require everyone's consent; you're responsible for using this legally.",
                         style = MaterialTheme.typography.labelSmall,

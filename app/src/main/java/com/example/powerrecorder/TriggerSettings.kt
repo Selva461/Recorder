@@ -63,40 +63,91 @@ fun TriggerSettings(onChanged: () -> Unit) {
     val sensorManager = remember { ctx.getSystemService(android.hardware.SensorManager::class.java) }
     fun hasSensor(type: Int) = sensorManager?.getDefaultSensor(type) != null
 
+    val callStart by AppSettings.callStartGesture.collectAsState()
+    val callStop by AppSettings.callStopGesture.collectAsState()
+    val callSame by AppSettings.callStopSameAsStart.collectAsState()
+    var forCalls by remember { mutableStateOf(false) }
+
     val effectiveStop = if (same) start else stop
-    val usesVolume = start.source.usesVolume || effectiveStop.source.usesVolume
-    val usesPower = start.source.usesPower || effectiveStop.source.usesPower
-    val sources = setOf(start.source, effectiveStop.source)
+    val effectiveCallStop = if (callSame) callStart else callStop
+    val sources = setOf(start.source, effectiveStop.source, callStart.source, effectiveCallStop.source)
+    val usesVolume = sources.any { it.usesVolume }
+    val usesPower = sources.any { it.usesPower }
+    val allPresses = listOf(start, effectiveStop, callStart, effectiveCallStop).filter { it.source.usesPower }.map { it.presses }
     val usesMotion = sources.any { it.isMotion }
     val usesSensitivity = sources.any {
         it == TriggerSource.SHAKE || it == TriggerSource.BACK_TAP || it == TriggerSource.TWIST
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        GestureEditor(
-            title = "Start recording",
-            gesture = start,
-            onChange = { AppSettings.setStartGesture(it); onChanged() },
-        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !forCalls, onClick = { forCalls = false }, label = { Text("Voice recording") })
+            FilterChip(selected = forCalls, onClick = { forCalls = true }, label = { Text("Call recording") })
+        }
 
-        Column {
-            SettingSwitch(
-                title = "Stop the same way",
-                body = if (same) "Stop with: ${start.describe()}" else "Use a different gesture to stop",
-                checked = same,
-                onChange = { AppSettings.setStopSameAsStart(it); onChanged() },
+        if (!forCalls) {
+            Text("Used when you're not on a call.", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            GestureEditor(
+                title = "Start recording",
+                gesture = start,
+                onChange = { AppSettings.setStartGesture(it); onChanged() },
             )
-            if (!same) {
-                Spacer(Modifier.height(10.dp))
-                GestureEditor(
-                    title = "Stop recording",
-                    gesture = stop,
-                    onChange = { AppSettings.setStopGesture(it); onChanged() },
+            Column {
+                SettingSwitch(
+                    title = "Stop the same way",
+                    body = if (same) "Stop with: ${start.describe()}" else "Use a different gesture to stop",
+                    checked = same,
+                    onChange = { AppSettings.setStopSameAsStart(it); onChanged() },
                 )
+                if (!same) {
+                    Spacer(Modifier.height(10.dp))
+                    GestureEditor(
+                        title = "Stop recording",
+                        gesture = stop,
+                        onChange = { AppSettings.setStopGesture(it); onChanged() },
+                    )
+                }
+            }
+        } else {
+            Text(
+                "Used only while a phone call is connected, to start or stop recording that call. The call " +
+                    "recording notification stays visible as usual. Needs call recording set up in Settings → " +
+                    "Call recording (this app as your phone app gives the best audio).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            GestureEditor(
+                title = "Start call recording",
+                gesture = callStart,
+                onChange = { AppSettings.setCallStartGesture(it); onChanged() },
+            )
+            Column {
+                SettingSwitch(
+                    title = "Stop the same way",
+                    body = if (callSame) "Stop with: ${callStart.describe()}" else "Use a different gesture to stop",
+                    checked = callSame,
+                    onChange = { AppSettings.setCallStopSameAsStart(it); onChanged() },
+                )
+                if (!callSame) {
+                    Spacer(Modifier.height(10.dp))
+                    GestureEditor(
+                        title = "Stop call recording",
+                        gesture = callStop,
+                        onChange = { AppSettings.setCallStopGesture(it); onChanged() },
+                    )
+                }
+            }
+            if (callStart.source.usesPower || effectiveCallStop.source.usesPower) {
+                Hint("During a call, pressing power may hang up if \"Power button ends calls\" is on in your " +
+                    "phone's Accessibility settings. A volume or motion gesture is safer for calls.")
+            }
+            if (TriggerSource.WAVE in setOf(callStart.source, effectiveCallStop.source)) {
+                Hint("Moving the phone to and from your ear can look like a wave. Pick another gesture for calls.")
             }
         }
 
-        Summary(start, effectiveStop)
+        Summary(start, effectiveStop, callStart, effectiveCallStop)
 
         if (usesVolume) VolumeDetectionCard()
 
@@ -127,7 +178,7 @@ fun TriggerSettings(onChanged: () -> Unit) {
         if (TriggerSource.WAVE in sources && !hasSensor(android.hardware.Sensor.TYPE_PROXIMITY)) {
             Hint("This phone has no proximity sensor, so Wave can't work on it. Pick another gesture.")
         }
-        if (usesPower && (start.presses == 3 || start.presses == 5 || effectiveStop.presses == 3 || effectiveStop.presses == 5)) {
+        if (usesPower && allPresses.any { it == 3 || it == 5 }) {
             Hint("Many phones open Emergency SOS after 3 or 5 power presses. Use 4 or 6 presses, " +
                 "or turn off the SOS shortcut in your phone's Safety settings.")
         }
@@ -309,13 +360,17 @@ private fun GestureEditor(title: String, gesture: TriggerGesture, onChange: (Tri
 }
 
 @Composable
-private fun Summary(start: TriggerGesture, stop: TriggerGesture) {
+private fun Summary(start: TriggerGesture, stop: TriggerGesture, callStart: TriggerGesture, callStop: TriggerGesture) {
+    fun d(g: TriggerGesture) = if (g.source == TriggerSource.OFF) "app, notification or tile" else g.describe()
     Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.background.copy(alpha = 0.6f)) {
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
-            Text("Start: " + if (start.source == TriggerSource.OFF) "app, notification or tile" else start.describe(),
-                fontWeight = FontWeight.Medium)
-            Text("Stop: " + if (stop.source == TriggerSource.OFF) "app, notification or tile" else stop.describe(),
-                fontWeight = FontWeight.Medium)
+            Text("Voice recording", fontWeight = FontWeight.SemiBold)
+            Text("Start: ${d(start)}")
+            Text("Stop: ${d(stop)}")
+            Spacer(Modifier.height(8.dp))
+            Text("During a call", fontWeight = FontWeight.SemiBold)
+            Text("Start: ${d(callStart)}")
+            Text("Stop: ${d(callStop)}")
         }
     }
 }

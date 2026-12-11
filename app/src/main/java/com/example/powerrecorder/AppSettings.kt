@@ -138,6 +138,9 @@ object AppSettings {
     private val _stopGesture = MutableStateFlow(TriggerGesture(TriggerSource.VOLUME_ALTERNATE, 4))
     private val _stopSameAsStart = MutableStateFlow(true)
     private val _pressWindowMs = MutableStateFlow(4000L)
+    private val _callStartGesture = MutableStateFlow(TriggerGesture(TriggerSource.VOLUME_ALTERNATE, 4))
+    private val _callStopGesture = MutableStateFlow(TriggerGesture(TriggerSource.VOLUME_ALTERNATE, 4))
+    private val _callStopSameAsStart = MutableStateFlow(true)
     private val _stopGuardMs = MutableStateFlow(0L)
     private val _triggerWhen = MutableStateFlow(TriggerWhen.ALWAYS)
     private val _restoreVolume = MutableStateFlow(true)
@@ -160,6 +163,10 @@ object AppSettings {
     /** The stop gesture as configured; [effectiveStop] is what is actually active. */
     val stopGesture: StateFlow<TriggerGesture> = _stopGesture
     val stopSameAsStart: StateFlow<Boolean> = _stopSameAsStart
+    /** Gestures used during a phone call, to start/stop recording the call. */
+    val callStartGesture: StateFlow<TriggerGesture> = _callStartGesture
+    val callStopGesture: StateFlow<TriggerGesture> = _callStopGesture
+    val callStopSameAsStart: StateFlow<Boolean> = _callStopSameAsStart
     /** All presses of a gesture must happen within this time. */
     val pressWindowMs: StateFlow<Long> = _pressWindowMs
     /** Ignore the stop gesture for this long after recording starts (prevents accidental stops). */
@@ -181,8 +188,12 @@ object AppSettings {
 
     fun effectiveStop(): TriggerGesture = if (_stopSameAsStart.value) _startGesture.value else _stopGesture.value
 
+    fun effectiveCallStop(): TriggerGesture =
+        if (_callStopSameAsStart.value) _callStartGesture.value else _callStopGesture.value
+
     private fun anySource(test: (TriggerSource) -> Boolean) =
-        test(_startGesture.value.source) || test(effectiveStop().source)
+        test(_startGesture.value.source) || test(effectiveStop().source) ||
+            test(_callStartGesture.value.source) || test(effectiveCallStop().source)
 
     fun needsAccelerometer(): Boolean = anySource { it.usesAccelerometer }
     fun needsGyroscope(): Boolean = anySource { it.usesGyroscope }
@@ -215,6 +226,15 @@ object AppSettings {
             stopSrc, prefs.getInt("stop_n", stopSrc.defaultPresses).coerceIn(stopSrc.minPresses, MAX_PRESSES),
         )
         _stopSameAsStart.value = prefs.getBoolean("stop_same", true)
+        val callStartSrc = enumOr(prefs.getString("call_start_src", null), TriggerSource.VOLUME_ALTERNATE)
+        _callStartGesture.value = TriggerGesture(
+            callStartSrc, prefs.getInt("call_start_n", callStartSrc.defaultPresses).coerceIn(callStartSrc.minPresses, MAX_PRESSES),
+        )
+        val callStopSrc = enumOr(prefs.getString("call_stop_src", null), TriggerSource.VOLUME_ALTERNATE)
+        _callStopGesture.value = TriggerGesture(
+            callStopSrc, prefs.getInt("call_stop_n", callStopSrc.defaultPresses).coerceIn(callStopSrc.minPresses, MAX_PRESSES),
+        )
+        _callStopSameAsStart.value = prefs.getBoolean("call_stop_same", true)
         _pressWindowMs.value = prefs.getLong("window_ms", 4000L)
         _stopGuardMs.value = prefs.getLong("stop_guard_ms", 0L)
         _triggerWhen.value = enumOr(prefs.getString("trigger_when", null), TriggerWhen.ALWAYS)
@@ -243,6 +263,15 @@ object AppSettings {
         _stopGesture.value = g
         put { putString("stop_src", g.source.name).putInt("stop_n", g.presses) }
     }
+    fun setCallStartGesture(g: TriggerGesture) {
+        _callStartGesture.value = g
+        put { putString("call_start_src", g.source.name).putInt("call_start_n", g.presses) }
+    }
+    fun setCallStopGesture(g: TriggerGesture) {
+        _callStopGesture.value = g
+        put { putString("call_stop_src", g.source.name).putInt("call_stop_n", g.presses) }
+    }
+    fun setCallStopSameAsStart(v: Boolean) { _callStopSameAsStart.value = v; put { putBoolean("call_stop_same", v) } }
     fun setStopSameAsStart(v: Boolean) { _stopSameAsStart.value = v; put { putBoolean("stop_same", v) } }
     fun setPressWindowMs(v: Long) { _pressWindowMs.value = v; put { putLong("window_ms", v) } }
     fun setStopGuardMs(v: Long) { _stopGuardMs.value = v; put { putLong("stop_guard_ms", v) } }
@@ -262,6 +291,9 @@ object AppSettings {
         setStartGesture(TriggerGesture(TriggerSource.VOLUME_ALTERNATE, 4))
         setStopGesture(TriggerGesture(TriggerSource.VOLUME_ALTERNATE, 4))
         setStopSameAsStart(true)
+        setCallStartGesture(TriggerGesture(TriggerSource.VOLUME_ALTERNATE, 4))
+        setCallStopGesture(TriggerGesture(TriggerSource.VOLUME_ALTERNATE, 4))
+        setCallStopSameAsStart(true)
         setPressWindowMs(4000L)
         setStopGuardMs(0L)
         setTriggerWhen(TriggerWhen.ALWAYS)
