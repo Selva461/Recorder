@@ -172,7 +172,10 @@ fun HomeScreen(
     val stopSame by AppSettings.stopSameAsStart.collectAsState()
     val stopGesture = if (stopSame) startGesture else stopGestureSetting
     val accurateVolume by ButtonAccessibilityService.connected.collectAsState()
-    val usesVolume = startGesture.source.usesVolume || stopGesture.source.usesVolume
+    // The alternating pattern can't be matched by normal volume use, so only nag for the others.
+    val usesVolume = listOf(startGesture.source, stopGesture.source).any {
+        it.usesVolume && it != TriggerSource.VOLUME_ALTERNATE
+    }
 
     var micOk by remember { mutableStateOf(hasPerm(ctx, Manifest.permission.RECORD_AUDIO)) }
     var batteryOk by remember { mutableStateOf(batteryUnrestricted(ctx)) }
