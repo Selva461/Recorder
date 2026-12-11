@@ -177,19 +177,28 @@ fun HomeScreen(
         it.usesVolume && it != TriggerSource.VOLUME_ALTERNATE
     }
 
+    val callError by CallRecorderState.lastError.collectAsState()
+    val callStartedAt by CallRecorderState.recordingStartedAt.collectAsState()
+    val callStartGesture by AppSettings.callStartGesture.collectAsState()
+    val autoRecordCalls by CallRecorderState.autoRecordEnabled.collectAsState()
+    var phoneOk by remember { mutableStateOf(hasPerm(ctx, Manifest.permission.READ_PHONE_STATE)) }
     var micOk by remember { mutableStateOf(hasPerm(ctx, Manifest.permission.RECORD_AUDIO)) }
     var batteryOk by remember { mutableStateOf(batteryUnrestricted(ctx)) }
     var reload by remember { mutableIntStateOf(0) }
 
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { micOk = hasPerm(ctx, Manifest.permission.RECORD_AUDIO) }
+    ) {
+        micOk = hasPerm(ctx, Manifest.permission.RECORD_AUDIO)
+        phoneOk = hasPerm(ctx, Manifest.permission.READ_PHONE_STATE)
+    }
 
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
         val obs = LifecycleEventObserver { _, e ->
             if (e == Lifecycle.Event.ON_RESUME) {
                 micOk = hasPerm(ctx, Manifest.permission.RECORD_AUDIO)
+                phoneOk = hasPerm(ctx, Manifest.permission.READ_PHONE_STATE)
                 batteryOk = batteryUnrestricted(ctx)
                 reload++
             }
@@ -326,6 +335,29 @@ fun HomeScreen(
                             if (on && !micOk) permLauncher.launch(neededPerms()) else setTriggerListening(ctx, on)
                         }
                     )
+                }
+                if (callRecording) item(key = "call-recording") {
+                    CallRecordingBanner(startedAt = callStartedAt, onStop = {
+                        runCatching {
+                            ctx.startService(
+                                android.content.Intent(ctx, CallRecordingService::class.java)
+                                    .setAction(CallRecordingService.ACTION_STOP_CALL_RECORDING)
+                            )
+                        }
+                    })
+                }
+                callError?.let { err ->
+                    item(key = "call-error") {
+                        NoticeCard(Icons.Rounded.Call, "Call recording problem", err, "OK") {
+                            CallRecorderState.lastError.value = null
+                        }
+                    }
+                }
+                if (!phoneOk && (callStartGesture.source != TriggerSource.OFF || autoRecordCalls)) item(key = "phone") {
+                    NoticeCard(Icons.Rounded.Call, "Allow phone access",
+                        "Lets call recordings stop and save the moment a call ends.", "Allow") {
+                        permLauncher.launch(neededPerms())
+                    }
                 }
                 if (!micOk) item(key = "mic") {
                     NoticeCard(Icons.Rounded.MicOff, "Microphone access needed",
@@ -650,6 +682,27 @@ private fun RecorderCard(
                     Switch(checked = running, onCheckedChange = onListeningChange)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CallRecordingBanner(startedAt: Long, onStop: () -> Unit) {
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(Unit) { while (true) { now = SystemClock.elapsedRealtime(); delay(500) } }
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = BrandRed.copy(alpha = 0.15f)),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(12.dp).clip(CircleShape).background(BrandRed))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Recording call · ${formatClock(now - startedAt)}", fontWeight = FontWeight.SemiBold)
+                Text("Stops and saves automatically when the call ends.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            TextButton(onClick = onStop) { Text("Stop", color = BrandRed) }
         }
     }
 }

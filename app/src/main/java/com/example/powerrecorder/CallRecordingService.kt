@@ -56,6 +56,7 @@ class CallRecordingService : Service() {
 
         private const val CHANNEL_ID = "call_recorder"
         private const val NOTIFICATION_ID = 2
+        private const val CALL_END_CHECK_MS = 2_000L
 
         fun recordingsDir(context: Context): File =
             File(context.getExternalFilesDir(null), "recordings").apply { mkdirs() }
@@ -323,15 +324,47 @@ class CallRecordingService : Service() {
             .apply { setReferenceCounted(false); acquire(2 * 60 * 60 * 1000L) }
 
         vibrate(longArrayOf(0, 250))
+        notInCallChecks = 0
+        handler.removeCallbacks(callEndWatcher)
+        handler.postDelayed(callEndWatcher, CALL_END_CHECK_MS)
         goForeground()
         refreshTile()
     }
 
+    /**
+     * Safety net so a call recording always stops when the call ends, even without the Phone
+     * permission or the default-dialer role: checks the audio mode every few seconds while recording.
+     */
+    private var notInCallChecks = 0
+    private val callEndWatcher = object : Runnable {
+        override fun run() {
+            if (!CallRecorderState.recording.value) return
+            val audio = getSystemService(android.media.AudioManager::class.java)
+            val inCall = audio?.mode == android.media.AudioManager.MODE_IN_CALL ||
+                CallRecorderState.activeCall.value != null ||
+                CallRecorderState.telephonyCallState.value == TelephonyManager.CALL_STATE_OFFHOOK
+            notInCallChecks = if (inCall) 0 else notInCallChecks + 1
+            if (notInCallChecks >= 2) {
+                stopRecording()
+            } else {
+                handler.postDelayed(this, CALL_END_CHECK_MS)
+            }
+        }
+    }
+
     private fun stopRecording() {
+        handler.removeCallbacks(callEndWatcher)
+        val file = currentFile
+        var saved = true
         try {
             recorder?.stop()
         } catch (_: Exception) {
-            currentFile?.delete()
+            saved = false
+            file?.delete()
+        }
+        if (saved && file != null && (!file.exists() || file.length() < 1024)) {
+            saved = false
+            file.delete()
         }
         try {
             recorder?.release()
@@ -349,7 +382,14 @@ class CallRecordingService : Service() {
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
 
-        vibrate(longArrayOf(0, 120, 120, 120))
+        if (saved) {
+            vibrate(longArrayOf(0, 120, 120, 120))
+        } else {
+            CallRecorderState.lastError.value =
+                "The call recording couldn't be saved: Android didn't give the app any call audio. " +
+                    "On most phones only the built-in Phone app can record calls."
+            vibrate(longArrayOf(0, 100, 100, 100, 100, 100))
+        }
         goForeground()
         refreshTile()
     }
