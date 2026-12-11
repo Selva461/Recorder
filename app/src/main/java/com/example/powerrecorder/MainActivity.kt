@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        KeyDetection.refresh(this)
         AppLock.onAppStarted()
         locked = AppLock.needsUnlock(this)
         if (locked) promptUnlock()

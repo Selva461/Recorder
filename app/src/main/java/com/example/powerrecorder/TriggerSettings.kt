@@ -58,7 +58,7 @@ fun TriggerSettings(onChanged: () -> Unit) {
     val ticks by AppSettings.pressTicks.collectAsState()
     val sensitivity by AppSettings.shakeSensitivity.collectAsState()
     val motionScreenOff by AppSettings.motionScreenOff.collectAsState()
-    val accurateKeys by ButtonAccessibilityService.connected.collectAsState()
+    val accurateKeys by KeyDetection.connected.collectAsState()
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val sensorManager = remember { ctx.getSystemService(android.hardware.SensorManager::class.java) }
     fun hasSensor(type: Int) = sensorManager?.getDefaultSensor(type) != null
@@ -407,11 +407,12 @@ private fun SettingSwitch(title: String, body: String, checked: Boolean, onChang
     }
 }
 
-/** Status of volume-button detection, with setup for accurate (accessibility) mode. */
+/** Status of volume-button detection, with setup for accurate mode (the Buttons add-on). */
 @Composable
 fun VolumeDetectionCard() {
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    val accurate by ButtonAccessibilityService.connected.collectAsState()
+    val accurate by KeyDetection.connected.collectAsState()
+    val installed by KeyDetection.installed.collectAsState()
     var showSetup by remember { mutableStateOf(false) }
 
     Surface(
@@ -432,17 +433,20 @@ fun VolumeDetectionCard() {
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                if (accurate) "Only real presses of the physical buttons count. Volume changes made inside apps " +
-                    "(like swiping in a video player) are ignored."
-                else "The app can only see the volume level change, so a video player's volume swipe could look " +
-                    "like a button press. To stay safe, volume changes are ignored while a video or music plays " +
-                    "with the screen on. Turn on accurate detection to fix this properly.",
+                when {
+                    accurate -> "Only real presses of the physical buttons count. Volume changes made inside apps " +
+                        "(like swiping in a video player) are ignored."
+                    installed -> "The Buttons add-on is installed but not turned on yet. Turn it on in Accessibility " +
+                        "settings so only real button presses count."
+                    else -> "The app sees the volume level change, so slider drags and video-player swipes are " +
+                        "filtered out as well as possible. For perfect accuracy, add the optional Buttons add-on."
+                },
                 style = MaterialTheme.typography.bodySmall,
             )
             if (!accurate) {
                 Spacer(Modifier.height(10.dp))
                 androidx.compose.material3.Button(onClick = { showSetup = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Turn on accurate detection")
+                    Text(if (installed) "Turn on the Buttons add-on" else "Set up accurate detection")
                 }
             }
         }
@@ -453,20 +457,27 @@ fun VolumeDetectionCard() {
             onDismissRequest = { showSetup = false },
             title = { Text("Make only real button presses count") },
             text = {
-                Column(
-                    Modifier.verticalScrollCompat(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text("Android only lets apps see the physical volume buttons through Accessibility. " +
-                        "Power Recorder uses it just to notice volume-button presses. It can't read your screen, " +
-                        "and the buttons keep changing the volume as usual.")
-                    Text("1.  Tap Open Accessibility settings below.")
-                    Text("2.  Find \"Power Recorder button detection\". It's often under Downloaded apps or Installed apps.")
-                    Text("3.  Turn it on and tap Allow. Android shows a general warning for all accessibility features.")
-                    Text("4.  Come back here; this card turns green.")
+                Column(Modifier.verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Accurate detection lives in a small optional add-on, \"Power Recorder Buttons\". " +
+                        "It uses Android's Accessibility feature only to notice volume-button presses. It can't read " +
+                        "your screen, and the buttons keep changing the volume as usual.")
+                    if (!installed) {
+                        Text("Install the add-on", fontWeight = FontWeight.SemiBold)
+                        Text("1.  Use the file PowerRecorder-Buttons.apk from the same build as this app.")
+                        Text("2.  Google Play Protect blocks every app with an Accessibility feature that's installed " +
+                            "from a file. Turn it off only while installing: Play Store → your profile picture → " +
+                            "Play Protect → ⚙ → turn off \"Scan apps with Play Protect\".")
+                        Text("3.  Open PowerRecorder-Buttons.apk and install it.")
+                        Text("4.  Turn \"Scan apps with Play Protect\" back on.")
+                        Text("Turn it on", fontWeight = FontWeight.SemiBold)
+                    }
+                    Text("•  Tap Open Accessibility settings below.")
+                    Text("•  Find \"Power Recorder button detection\" (often under Downloaded apps or Installed apps), " +
+                        "turn it on and tap Allow.")
+                    Text("•  Come back here; this card turns green.")
                     Text(
-                        "Greyed out or \"Restricted setting\"? (Android 13+ for apps installed from a file.) " +
-                            "Tap App info below → ⋮ (top right) → Allow restricted settings, then try again.",
+                        "Greyed out or \"Restricted setting\"? (Android 13+.) Tap Add-on info below → ⋮ (top right) → " +
+                            "Allow restricted settings, then try again.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -482,15 +493,19 @@ fun VolumeDetectionCard() {
                 }) { Text("Open Accessibility settings") }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    runCatching {
-                        ctx.startActivity(
-                            android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                                .setData(android.net.Uri.parse("package:${ctx.packageName}"))
-                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
-                    }
-                }) { Text("App info") }
+                if (installed) {
+                    TextButton(onClick = {
+                        runCatching {
+                            ctx.startActivity(
+                                android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                    .setData(android.net.Uri.parse("package:${KeyDetection.ADDON_PACKAGE}"))
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    }) { Text("Add-on info") }
+                } else {
+                    TextButton(onClick = { showSetup = false }) { Text("Close") }
+                }
             },
         )
     }

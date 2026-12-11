@@ -27,9 +27,18 @@ jobs:
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
         run: gradle assembleRelease
-      - run: cp app/build/outputs/apk/release/app-release.apk PowerRecorder.apk
+      - run: |
+          cp app/build/outputs/apk/release/app-release.apk PowerRecorder.apk
+          cp buttons/build/outputs/apk/release/buttons-release.apk PowerRecorder-Buttons.apk
       - uses: actions/upload-artifact@v4
-        with: { name: PowerRecorder-apk, path: PowerRecorder.apk }
+        with:
+          name: PowerRecorder-apk
+          path: |
+            PowerRecorder.apk
+            PowerRecorder-Buttons.apk
       - name: Publish release
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh release create "v2.${{ github.run_number }}" PowerRecorder.apk --title "Power Recorder v2.${{ github.run_number }}" --notes "Download PowerRecorder.apk and open it on your phone."
+        run: >
+          gh release create "v2.${{ github.run_number }}" PowerRecorder.apk PowerRecorder-Buttons.apk
+          --title "Power Recorder v2.${{ github.run_number }}"
+          --notes "Install PowerRecorder.apk. PowerRecorder-Buttons.apk is an optional add-on for accurate volume-button detection (install from the same release)."

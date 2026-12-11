@@ -12,7 +12,7 @@ android {
         minSdk = 26
         targetSdk = 34
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "2").toInt()
-        versionName = "3.5"
+        versionName = "3.6"
     }
 
     // CI signs with a fixed key (from GitHub secrets) so new versions install over old ones.
