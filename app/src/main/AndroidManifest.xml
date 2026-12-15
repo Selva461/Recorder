@@ -2,17 +2,20 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- CALL RECORDING (turned off, see Features.CALL_RECORDING):
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:label="@string/app_name"
@@ -29,7 +32,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Required for RoleManager.ROLE_DIALER eligibility (call recording) -->
+            <!-- CALL RECORDING (turned off): required for the default-dialer role.
             <intent-filter>
                 <action android:name="android.intent.action.DIAL" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -41,9 +44,10 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="tel" />
             </intent-filter>
+            -->
         </activity>
 
-        <!-- Full-screen in-call UI shown while the app holds the dialer role -->
+        <!-- CALL RECORDING (turned off): in-call screen used while the app is the default dialer.
         <activity
             android:name=".InCallActivity"
             android:exported="false"
@@ -51,6 +55,7 @@
             android:launchMode="singleTop"
             android:showWhenLocked="true"
             android:turnScreenOn="true" />
+        -->
 
         <!-- Voice recorder: volume-button trigger -->
         <service
@@ -58,7 +63,7 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
-        <!-- Call handling when the app is the default dialer -->
+        <!-- CALL RECORDING (turned off): call handling when the app is the default dialer.
         <service
             android:name=".CallInCallService"
             android:exported="true"
@@ -73,6 +78,7 @@
                 <action android:name="android.telecom.InCallService" />
             </intent-filter>
         </service>
+        -->
 
         <!-- Physical volume-button detection (optional, user-enabled in Accessibility settings) -->
         <service
@@ -94,11 +100,35 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
-        <!-- Call recorder foreground service -->
+        <!-- CALL RECORDING (turned off): call recorder foreground service.
         <service
             android:name=".CallRecordingService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+        -->
+
+        <!-- Home-screen widget: one-tap record with a live timer -->
+        <receiver
+            android:name=".RecordWidget"
+            android:exported="true"
+            android:label="Quick record">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_record_info" />
+        </receiver>
+
+        <!-- Reminds the user to turn the trigger back on after a reboot or an update -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name=".RecordTileService"

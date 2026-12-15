@@ -130,6 +130,7 @@ object AppSettings {
 
     private val _theme = MutableStateFlow(ThemeMode.SYSTEM)
     private val _appLock = MutableStateFlow(false)
+    private val _listenerEnabled = MutableStateFlow(false)
     private val _onboarded = MutableStateFlow(false)
     private val _sort = MutableStateFlow(SortOrder.NEWEST)
     private val _playbackSpeed = MutableStateFlow(1f)
@@ -152,9 +153,13 @@ object AppSettings {
     private val _quality = MutableStateFlow(RecordingQuality.HIGH)
     private val _mic = MutableStateFlow(MicSource.AUTO)
     private val _autoStopMs = MutableStateFlow(0L)
+    private val _notifySaved = MutableStateFlow(true)
+    private val _autoDeleteDays = MutableStateFlow(0)
 
     val theme: StateFlow<ThemeMode> = _theme
     val appLock: StateFlow<Boolean> = _appLock
+    /** The user wants the background listener on (restored automatically when the app opens). */
+    val listenerEnabled: StateFlow<Boolean> = _listenerEnabled
     val onboarded: StateFlow<Boolean> = _onboarded
     val sort: StateFlow<SortOrder> = _sort
     val playbackSpeed: StateFlow<Float> = _playbackSpeed
@@ -185,6 +190,10 @@ object AppSettings {
     val quality: StateFlow<RecordingQuality> = _quality
     val mic: StateFlow<MicSource> = _mic
     val autoStopMs: StateFlow<Long> = _autoStopMs
+    /** Show a "Recording saved" notification with Share/Open after each recording. */
+    val notifySaved: StateFlow<Boolean> = _notifySaved
+    /** Delete recordings older than this many days (starred ones are kept). 0 = never. */
+    val autoDeleteDays: StateFlow<Int> = _autoDeleteDays
 
     fun effectiveStop(): TriggerGesture = if (_stopSameAsStart.value) _startGesture.value else _stopGesture.value
 
@@ -193,7 +202,8 @@ object AppSettings {
 
     private fun anySource(test: (TriggerSource) -> Boolean) =
         test(_startGesture.value.source) || test(effectiveStop().source) ||
-            test(_callStartGesture.value.source) || test(effectiveCallStop().source)
+            (Features.CALL_RECORDING &&
+                (test(_callStartGesture.value.source) || test(effectiveCallStop().source)))
 
     fun needsAccelerometer(): Boolean = anySource { it.usesAccelerometer }
     fun needsGyroscope(): Boolean = anySource { it.usesGyroscope }
@@ -211,6 +221,7 @@ object AppSettings {
         prefs = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
         _theme.value = enumOr(prefs.getString("theme", null), ThemeMode.SYSTEM)
         _appLock.value = prefs.getBoolean("app_lock", false)
+        _listenerEnabled.value = prefs.getBoolean("listener_enabled", false)
         _onboarded.value = prefs.getBoolean("onboarded", false)
         _sort.value = enumOr(prefs.getString("sort", null), SortOrder.NEWEST)
         _playbackSpeed.value = prefs.getFloat("speed", 1f)
@@ -247,9 +258,12 @@ object AppSettings {
         _quality.value = enumOr(prefs.getString("quality", null), RecordingQuality.HIGH)
         _mic.value = enumOr(prefs.getString("mic", null), MicSource.AUTO)
         _autoStopMs.value = prefs.getLong("auto_stop_ms", 0L)
+        _notifySaved.value = prefs.getBoolean("notify_saved", true)
+        _autoDeleteDays.value = prefs.getInt("auto_delete_days", 0)
     }
 
     fun setTheme(v: ThemeMode) { _theme.value = v; put { putString("theme", v.name) } }
+    fun setListenerEnabled(v: Boolean) { _listenerEnabled.value = v; put { putBoolean("listener_enabled", v) } }
     fun setAppLock(v: Boolean) { _appLock.value = v; put { putBoolean("app_lock", v) } }
     fun setOnboarded(v: Boolean) { _onboarded.value = v; put { putBoolean("onboarded", v) } }
     fun setSort(v: SortOrder) { _sort.value = v; put { putString("sort", v.name) } }
@@ -284,6 +298,9 @@ object AppSettings {
 
     fun setQuality(v: RecordingQuality) { _quality.value = v; put { putString("quality", v.name) } }
     fun setMic(v: MicSource) { _mic.value = v; put { putString("mic", v.name) } }
+    fun setNotifySaved(v: Boolean) { _notifySaved.value = v; put { putBoolean("notify_saved", v) } }
+    fun setAutoDeleteDays(v: Int) { _autoDeleteDays.value = v; put { putInt("auto_delete_days", v) } }
+    val AUTO_DELETE_CHOICES = listOf(0, 7, 30, 90, 365)
     fun setAutoStopMs(v: Long) { _autoStopMs.value = v; put { putLong("auto_stop_ms", v) } }
 
     /** Restores every trigger option to its default. */

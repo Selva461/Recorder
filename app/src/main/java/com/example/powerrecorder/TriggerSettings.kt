@@ -70,24 +70,30 @@ fun TriggerSettings(onChanged: () -> Unit) {
 
     val effectiveStop = if (same) start else stop
     val effectiveCallStop = if (callSame) callStart else callStop
-    val sources = setOf(start.source, effectiveStop.source, callStart.source, effectiveCallStop.source)
+    val callGestures = if (Features.CALL_RECORDING) listOf(callStart, effectiveCallStop) else emptyList()
+    val sources = (listOf(start.source, effectiveStop.source) + callGestures.map { it.source }).toSet()
     val usesVolume = sources.any { it.usesVolume }
     val usesPower = sources.any { it.usesPower }
-    val allPresses = listOf(start, effectiveStop, callStart, effectiveCallStop).filter { it.source.usesPower }.map { it.presses }
+    val allPresses = (listOf(start, effectiveStop) + callGestures).filter { it.source.usesPower }.map { it.presses }
     val usesMotion = sources.any { it.isMotion }
     val usesSensitivity = sources.any {
         it == TriggerSource.SHAKE || it == TriggerSource.BACK_TAP || it == TriggerSource.TWIST
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = !forCalls, onClick = { forCalls = false }, label = { Text("Voice recording") })
-            FilterChip(selected = forCalls, onClick = { forCalls = true }, label = { Text("Call recording") })
+        // Call recording is turned off for now (Features.CALL_RECORDING): no Voice/Call tabs.
+        if (Features.CALL_RECORDING) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = !forCalls, onClick = { forCalls = false }, label = { Text("Voice recording") })
+                FilterChip(selected = forCalls, onClick = { forCalls = true }, label = { Text("Call recording") })
+            }
         }
 
-        if (!forCalls) {
-            Text("Used when you're not on a call.", style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (!forCalls || !Features.CALL_RECORDING) {
+            if (Features.CALL_RECORDING) {
+                Text("Used when you're not on a call.", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             GestureEditor(
                 title = "Start recording",
                 gesture = start,
@@ -267,6 +273,7 @@ fun RecordingSettings() {
     val quality by AppSettings.quality.collectAsState()
     val mic by AppSettings.mic.collectAsState()
     val autoStop by AppSettings.autoStopMs.collectAsState()
+    val notifySaved by AppSettings.notifySaved.collectAsState()
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Labeled("Quality") {
@@ -303,6 +310,12 @@ fun RecordingSettings() {
                 onSelect = { AppSettings.setAutoStopMs(it) },
             )
         }
+        SettingSwitch(
+            title = "\"Recording saved\" notification",
+            body = "After each recording, show its length and size with Share and Open buttons.",
+            checked = notifySaved,
+            onChange = { AppSettings.setNotifySaved(it) },
+        )
         Text(
             "Changes apply to the next recording. If the phone can't use the chosen setup, the app " +
                 "falls back to the standard microphone automatically.",
@@ -364,13 +377,15 @@ private fun Summary(start: TriggerGesture, stop: TriggerGesture, callStart: Trig
     fun d(g: TriggerGesture) = if (g.source == TriggerSource.OFF) "app, notification or tile" else g.describe()
     Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.background.copy(alpha = 0.6f)) {
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
-            Text("Voice recording", fontWeight = FontWeight.SemiBold)
+            if (Features.CALL_RECORDING) Text("Voice recording", fontWeight = FontWeight.SemiBold)
             Text("Start: ${d(start)}")
             Text("Stop: ${d(stop)}")
-            Spacer(Modifier.height(8.dp))
-            Text("During a call", fontWeight = FontWeight.SemiBold)
-            Text("Start: ${d(callStart)}")
-            Text("Stop: ${d(callStop)}")
+            if (Features.CALL_RECORDING) {
+                Spacer(Modifier.height(8.dp))
+                Text("During a call", fontWeight = FontWeight.SemiBold)
+                Text("Start: ${d(callStart)}")
+                Text("Stop: ${d(callStop)}")
+            }
         }
     }
 }

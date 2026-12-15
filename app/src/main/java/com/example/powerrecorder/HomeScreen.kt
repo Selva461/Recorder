@@ -42,6 +42,10 @@ import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.BatteryAlert
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -227,7 +231,8 @@ fun HomeScreen(
             .filter {
                 q.isEmpty() || it.title.lowercase().contains(q) || it.name.lowercase().contains(q) ||
                     formatDate(it.dateMs).lowercase().contains(q) ||
-                    (it.callNumber?.contains(q) == true) || (it.folder?.lowercase()?.contains(q) == true)
+                    (it.callNumber?.contains(q) == true) || (it.folder?.lowercase()?.contains(q) == true) ||
+                    (it.note?.lowercase()?.contains(q) == true)
             }
             .let { list ->
                 when (sort) {
@@ -253,6 +258,8 @@ fun HomeScreen(
 
     // ----- dialogs -----
     var renameTarget by remember { mutableStateOf<RecordingItem?>(null) }
+    var noteTarget by remember { mutableStateOf<RecordingItem?>(null) }
+    var trimTarget by remember { mutableStateOf<RecordingItem?>(null) }
     var moveTargets by remember { mutableStateOf<List<RecordingItem>?>(null) }
     var deleteTargets by remember { mutableStateOf<List<RecordingItem>?>(null) }
     var exporting by remember { mutableStateOf(false) }
@@ -336,7 +343,7 @@ fun HomeScreen(
                         }
                     )
                 }
-                if (callRecording) item(key = "call-recording") {
+                if (Features.CALL_RECORDING && callRecording) item(key = "call-recording") {
                     CallRecordingBanner(startedAt = callStartedAt, onStop = {
                         runCatching {
                             ctx.startService(
@@ -346,14 +353,16 @@ fun HomeScreen(
                         }
                     })
                 }
-                callError?.let { err ->
+                callError?.takeIf { Features.CALL_RECORDING }?.let { err ->
                     item(key = "call-error") {
                         NoticeCard(Icons.Rounded.Call, "Call recording problem", err, "OK") {
                             CallRecorderState.lastError.value = null
                         }
                     }
                 }
-                if (!phoneOk && (callStartGesture.source != TriggerSource.OFF || autoRecordCalls)) item(key = "phone") {
+                if (Features.CALL_RECORDING && !phoneOk &&
+                    (callStartGesture.source != TriggerSource.OFF || autoRecordCalls)
+                ) item(key = "phone") {
                     NoticeCard(Icons.Rounded.Call, "Allow phone access",
                         "Lets call recordings stop and save the moment a call ends.", "Allow") {
                         permLauncher.launch(neededPerms())
@@ -417,6 +426,8 @@ fun HomeScreen(
                         onOpenWith = { openWith(ctx, item.file) },
                         onDownload = { saveToDownloads(item) },
                         onDelete = { deleteTargets = listOf(item) },
+                        onNote = { noteTarget = item },
+                        onTrim = { trimTarget = item },
                     )
                 }
             }
@@ -440,6 +451,34 @@ fun HomeScreen(
                     }
                 }
             }
+        )
+    }
+    noteTarget?.let { item ->
+        NoteDialog(
+            initial = item.note.orEmpty(),
+            onDismiss = { noteTarget = null },
+            onSave = { text ->
+                RecordingLibrary.setNote(item, text)
+                noteTarget = null
+            },
+        )
+    }
+    trimTarget?.let { item ->
+        TrimDialog(
+            item = item,
+            onDismiss = { trimTarget = null },
+            onTrim = { startMs, endMs ->
+                trimTarget = null
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) { RecordingLibrary.trim(ctx, item, startMs, endMs) }
+                    toast(
+                        when (result) {
+                            is RecordingLibrary.RenameResult.Ok -> "Saved as \"${result.newFile.nameWithoutExtension}\""
+                            is RecordingLibrary.RenameResult.Error -> result.message
+                        }
+                    )
+                }
+            },
         )
     }
     moveTargets?.let { targets ->
@@ -597,9 +636,17 @@ private fun RecorderCard(
     onRecordClick: () -> Unit,
     onListeningChange: (Boolean) -> Unit,
 ) {
+    val ctx = LocalContext.current
+    val paused by RecorderState.paused.collectAsState()
+    val bookmarks by RecorderState.bookmarks.collectAsState()
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(recording) {
         while (recording) { now = SystemClock.elapsedRealtime(); delay(250) }
+    }
+    fun serviceAction(action: String) {
+        runCatching {
+            ctx.startService(android.content.Intent(ctx, PowerButtonService::class.java).setAction(action))
+        }
     }
     val pulse = rememberInfiniteTransition(label = "pulse")
     val ring by pulse.animateFloat(1f, 1.18f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "ring")
@@ -617,7 +664,7 @@ private fun RecorderCard(
     ) {
         Column(Modifier.fillMaxWidth().padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.size(150.dp)) {
-                if (recording) {
+                if (recording && !paused) {
                     Box(Modifier.size(124.dp).scale(ring).clip(CircleShape).background(BrandRed.copy(alpha = 0.18f)))
                 }
                 Box(
@@ -634,7 +681,7 @@ private fun RecorderCard(
             Spacer(Modifier.height(8.dp))
             Text(
                 when {
-                    recording -> formatClock(now - startedAt)
+                    recording -> formatClock(RecorderState.elapsedMs(now))
                     running -> "Ready"
                     else -> "Trigger off"
                 },
@@ -643,6 +690,7 @@ private fun RecorderCard(
             )
             Text(
                 when {
+                    recording && paused -> "Paused · tap Resume to continue"
                     recording -> "Recording · " + hint(stopGesture, "stop").replaceFirstChar(Char::lowercase)
                     running -> hint(startGesture, "start")
                     else -> "Turn on the trigger below, or tap the mic"
@@ -650,6 +698,21 @@ private fun RecorderCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
             )
+            if (recording) {
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    androidx.compose.material3.FilledTonalButton(onClick = { serviceAction(PowerButtonService.ACTION_PAUSE_RESUME) }) {
+                        Icon(if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (paused) "Resume" else "Pause")
+                    }
+                    androidx.compose.material3.FilledTonalButton(onClick = { serviceAction(PowerButtonService.ACTION_BOOKMARK) }) {
+                        Icon(Icons.Rounded.Bookmark, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (bookmarks.isEmpty()) "Bookmark" else "Bookmark (${bookmarks.size})")
+                    }
+                }
+            }
             if (running && next.source != TriggerSource.OFF) {
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -738,7 +801,11 @@ private fun LibraryHeader(count: Int, sort: SortOrder, onSort: (SortOrder) -> Un
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FilterRow(filter: LibraryFilter, folders: List<String>, onFilter: (LibraryFilter) -> Unit) {
-    val all = listOf(LibraryFilter.All, LibraryFilter.Voice, LibraryFilter.Calls, LibraryFilter.Starred) +
+    val all = listOfNotNull(
+        LibraryFilter.All, LibraryFilter.Voice,
+        LibraryFilter.Calls.takeIf { Features.CALL_RECORDING }, // call recording is turned off for now
+        LibraryFilter.Starred,
+    ) +
         folders.map { LibraryFilter.Folder(it) }
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -785,6 +852,8 @@ private fun RecordingRow(
     onOpenWith: () -> Unit,
     onDownload: () -> Unit,
     onDelete: () -> Unit,
+    onNote: () -> Unit,
+    onTrim: () -> Unit,
 ) {
     val isCurrent = Player.currentPath == item.path
     var menu by remember { mutableStateOf(false) }
@@ -839,9 +908,16 @@ private fun RecordingRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (item.folder != null || item.hasTranscript) {
+                item.note?.let {
+                    Text(
+                        it, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                if (item.folder != null || item.hasTranscript || item.bookmarks.isNotEmpty()) {
                     Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         item.folder?.let { Tag(Icons.Rounded.Folder, it) }
+                        if (item.bookmarks.isNotEmpty()) Tag(Icons.Rounded.Bookmark, "${item.bookmarks.size}")
                         if (item.hasTranscript) Tag(Icons.Rounded.Description, "Transcript")
                     }
                 }
@@ -855,6 +931,8 @@ private fun RecordingRow(
                         MenuRow(if (item.favorite) "Unstar" else "Star",
                             if (item.favorite) Icons.Rounded.StarBorder else Icons.Rounded.Star) { menu = false; onStar() }
                         MenuRow("Move to folder…", Icons.Rounded.Folder) { menu = false; onMove() }
+                        MenuRow(if (item.note == null) "Add note" else "Edit note", Icons.Rounded.EditNote) { menu = false; onNote() }
+                        MenuRow("Trim…", Icons.Rounded.ContentCut) { menu = false; onTrim() }
                         MenuRow(if (item.hasTranscript) "View transcript" else "Transcribe",
                             Icons.Rounded.Description) { menu = false; onTranscript() }
                         HorizontalDivider()
@@ -922,10 +1000,12 @@ private fun MiniPlayer(item: RecordingItem?) {
                 }
                 IconButton(onClick = { Player.stop() }) { Icon(Icons.Rounded.Close, "Close player") }
             }
+            val marks = item?.bookmarks.orEmpty()
             Waveform(
                 peaks = peaks,
                 progress = Player.positionMs.toFloat() / duration,
                 onSeek = { Player.seekTo((it * duration).toInt()) },
+                markers = marks.map { it.toFloat() / duration },
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(formatClock(Player.positionMs.toLong()), style = MaterialTheme.typography.labelSmall)
@@ -940,10 +1020,52 @@ private fun MiniPlayer(item: RecordingItem?) {
                 IconButton(onClick = { Player.skip(PlaybackService.SKIP_MS) }) {
                     Icon(Icons.Rounded.FastForward, "Forward 10 seconds")
                 }
+                IconButton(
+                    enabled = item != null,
+                    onClick = { item?.let { RecordingLibrary.addBookmark(ctx, it, Player.positionMs.toLong()) } },
+                ) { Icon(Icons.Rounded.BookmarkAdd, "Bookmark this moment") }
                 Spacer(Modifier.weight(1f))
                 Text(formatClock(Player.durationMs.toLong()), style = MaterialTheme.typography.labelSmall)
             }
+            if (marks.isNotEmpty() && item != null) {
+                BookmarkChips(marks = marks, onJump = { Player.seekTo(it.toInt()) },
+                    onRemove = { RecordingLibrary.removeBookmark(ctx, item, it) })
+            }
         }
+    }
+}
+
+/** Tap a bookmark to jump to it; long-press to remove it. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun BookmarkChips(marks: List<Long>, onJump: (Long) -> Unit, onRemove: (Long) -> Unit) {
+    var removing by remember { mutableStateOf<Long?>(null) }
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        marks.forEach { m ->
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier.clip(RoundedCornerShape(10.dp))
+                    .combinedClickable(onClick = { onJump(m) }, onLongClick = { removing = m }),
+            ) {
+                Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Bookmark, null, modifier = Modifier.size(14.dp), tint = BrandRed)
+                    Spacer(Modifier.width(4.dp))
+                    Text(formatClock(m), style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+    removing?.let { m ->
+        AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text("Remove bookmark at ${formatClock(m)}?") },
+            confirmButton = { TextButton(onClick = { onRemove(m); removing = null }) { Text("Remove", color = BrandRed) } },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
+        )
     }
 }
 

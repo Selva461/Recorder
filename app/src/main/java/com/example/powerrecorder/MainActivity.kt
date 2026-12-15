@@ -59,11 +59,15 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         AppSettings.init(this)
         RecordingLibrary.init(this)
+        // Auto-delete old recordings if the user turned that on (off the main thread).
+        val appContext = applicationContext
+        kotlin.concurrent.thread(name = "cleanup") { runCatching { RecordingLibrary.cleanUpOld(appContext) } }
         legacyAuth = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             AppLock.onLegacyResult(result.resultCode == RESULT_OK)
             locked = AppLock.needsUnlock(this)
         }
         enableEdgeToEdge()
+        handleWidgetTap(intent)
 
         setContent {
             val themeMode by AppSettings.theme.collectAsState()
@@ -89,8 +93,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleWidgetTap(intent)
+    }
+
+    /** The widget opens the app to start recording when the listener isn't running. */
+    private fun handleWidgetTap(intent: Intent?) {
+        if (intent?.getBooleanExtra(RecordWidget.EXTRA_TOGGLE_RECORD, false) != true) return
+        intent.removeExtra(RecordWidget.EXTRA_TOGGLE_RECORD)
+        if (hasPerm(this, android.Manifest.permission.RECORD_AUDIO)) {
+            toggleRecordingNow(this)
+            moveTaskToBack(true) // straight back to the home screen
+        }
+    }
+
     override fun onStart() {
         super.onStart()
+        restoreTriggerIfWanted(this)
         AppLock.onAppStarted()
         locked = AppLock.needsUnlock(this)
         if (locked) promptUnlock()

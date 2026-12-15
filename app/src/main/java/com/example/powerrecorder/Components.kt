@@ -46,7 +46,8 @@ fun hasPerm(ctx: Context, p: String) =
     ctx.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
 fun neededPerms(): Array<String> {
-    val perms = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_PHONE_STATE)
+    val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
+    if (Features.CALL_RECORDING) perms += Manifest.permission.READ_PHONE_STATE
     if (Build.VERSION.SDK_INT >= 33) perms += Manifest.permission.POST_NOTIFICATIONS
     return perms.toTypedArray()
 }
@@ -70,10 +71,23 @@ fun askBatteryUnrestricted(ctx: Context) {
 // ---------------- service controls ----------------
 
 fun setTriggerListening(ctx: Context, on: Boolean) {
+    AppSettings.init(ctx)
+    AppSettings.setListenerEnabled(on)
+    if (!on) TriggerReminder.cancel(ctx)
     val i = Intent(ctx, PowerButtonService::class.java)
     runCatching {
         if (on) ctx.startForegroundService(i)
         else ctx.startService(i.setAction(PowerButtonService.ACTION_STOP_SERVICE))
+    }
+}
+
+/** Restarts the listener if the user had it on (call while the app is in the foreground). */
+fun restoreTriggerIfWanted(ctx: Context) {
+    AppSettings.init(ctx)
+    if (AppSettings.listenerEnabled.value && !RecorderState.serviceRunning.value &&
+        hasPerm(ctx, Manifest.permission.RECORD_AUDIO)
+    ) {
+        runCatching { ctx.startForegroundService(Intent(ctx, PowerButtonService::class.java)) }
     }
 }
 
@@ -159,7 +173,10 @@ fun Waveform(
     progress: Float,
     onSeek: (Float) -> Unit,
     modifier: Modifier = Modifier,
+    /** Bookmark positions, 0..1. */
+    markers: List<Float> = emptyList(),
 ) {
+    val markerColor = WarningAmber
     val played = MaterialTheme.colorScheme.primary
     val rest = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
     Canvas(
@@ -188,6 +205,11 @@ fun Waveform(
                 size = Size(barW, h),
                 cornerRadius = CornerRadius(barW / 2, barW / 2),
             )
+        }
+        markers.forEach { m ->
+            val x = m.coerceIn(0f, 1f) * size.width
+            drawLine(markerColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = 2.dp.toPx())
+            drawCircle(markerColor, radius = 3.dp.toPx(), center = Offset(x, 2.dp.toPx()))
         }
     }
 }

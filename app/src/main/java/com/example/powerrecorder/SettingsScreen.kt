@@ -4,6 +4,7 @@ import android.Manifest
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -86,6 +87,7 @@ fun SettingsScreen(onBack: () -> Unit, onShowTutorial: () -> Unit) {
     val running by RecorderState.serviceRunning.collectAsState()
     val autoRecord by CallRecorderState.autoRecordEnabled.collectAsState()
     val libVersion by RecordingLibrary.version.collectAsState()
+    val autoDelete by AppSettings.autoDeleteDays.collectAsState()
 
     var isDialer by remember { mutableStateOf(DialerRoleHelper.isDefaultDialer(ctx)) }
     var batteryOk by remember { mutableStateOf(batteryUnrestricted(ctx)) }
@@ -174,7 +176,8 @@ fun SettingsScreen(onBack: () -> Unit, onShowTutorial: () -> Unit) {
                     RecordingSettings()
                 }
             }
-            item {
+            // Call recording is turned off for now (Features.CALL_RECORDING).
+            if (Features.CALL_RECORDING) item {
                 Section("Call recording", Icons.Rounded.Call) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -261,6 +264,25 @@ fun SettingsScreen(onBack: () -> Unit, onShowTutorial: () -> Unit) {
                         Icon(Icons.Rounded.Archive, null)
                         Spacer(Modifier.width(8.dp))
                         Text("Back up all as zip")
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text("Delete old recordings automatically", fontWeight = FontWeight.Medium)
+                    Text("Starred recordings are always kept.", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AppSettings.AUTO_DELETE_CHOICES.forEach { d ->
+                            FilterChip(
+                                selected = autoDelete == d,
+                                onClick = { AppSettings.setAutoDeleteDays(d) },
+                                label = {
+                                    Text(when (d) { 0 -> "Never"; 365 -> "After 1 year"; else -> "After $d days" })
+                                },
+                            )
+                        }
                     }
                 }
             }
